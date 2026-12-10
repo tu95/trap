@@ -360,6 +360,78 @@ func RenderReport(w io.Writer, rep *checker.Report, hist []history.Entry, opts O
 	return nil
 }
 
+// LaunchPlan describes the spoofed environment that trap is about to inject into a launched command.
+type LaunchPlan struct {
+	Command     string
+	FullCommand string
+	ExitLabel   string
+	LocalTZ     string
+	LocalLang   string
+	TargetTZ    string
+	TargetLang  string
+	LanguageVar string
+	ProxyNote   string
+	Risky       bool
+	RiskReasons []string
+}
+
+// RenderLaunchPlan prints a prominent, structured summary of the spoofed environment before launching.
+func RenderLaunchPlan(w io.Writer, plan LaunchPlan, opts Options) {
+	if opts.JSON {
+		return
+	}
+	c := makePalette(opts.NoColor)
+	borderCol := c.brightGreen
+	titleIcon := "🛡"
+	titleText := fmt.Sprintf("启动环境伪装 · 即将为 %s 注入以下环境", plan.Command)
+	footerText := "环境已自动对齐出口地区，屏蔽本机时区与语言特征泄露"
+	if plan.Risky {
+		borderCol = c.yellow
+		titleIcon = "⚠"
+		titleText = fmt.Sprintf("启动环境伪装 · 检测到风险 (%s)", strings.Join(plan.RiskReasons, " / "))
+		footerText = "⚠ 当前出口存在风控风险，默认不建议直接启动"
+	}
+
+	bar := func() string { return borderCol + "│" + c.reset }
+	row := func(label, val string) {
+		fmt.Fprintf(w, "%s  %s%s%s  %s\n", bar(), c.gray, padDisplayRight(label, 18), c.reset, val)
+	}
+
+	fmt.Fprintf(w, "%s%s╭─ %s %s%s\n", c.bold, borderCol, titleIcon, titleText, c.reset)
+
+	if plan.LocalTZ != "" && plan.LocalTZ != plan.TargetTZ {
+		row("时区对齐 (TZ)", fmt.Sprintf("%s%s%s  %s→%s  %s%s%s%s",
+			c.yellow, plan.LocalTZ, c.reset,
+			c.dim, c.reset,
+			c.bold, c.brightGreen, plan.TargetTZ, c.reset))
+	} else {
+		row("时区设置 (TZ)", fmt.Sprintf("%s%s%s%s", c.bold, c.brightGreen, plan.TargetTZ, c.reset))
+	}
+
+	if plan.LocalLang != "" && plan.LocalLang != plan.TargetLang {
+		row("语言对齐 (LANG)", fmt.Sprintf("%s%s%s  %s→%s  %s%s%s%s",
+			c.yellow, plan.LocalLang, c.reset,
+			c.dim, c.reset,
+			c.bold, c.brightGreen, plan.TargetLang, c.reset))
+	} else {
+		row("语言设置 (LANG)", fmt.Sprintf("%s%s%s%s", c.bold, c.brightGreen, plan.TargetLang, c.reset))
+	}
+
+	row("完整注入变量", fmt.Sprintf("%sTZ=%s%s", c.cyan, plan.TargetTZ, c.reset))
+	row("", fmt.Sprintf("%sLANG=%s  LC_ALL=%s%s", c.cyan, plan.TargetLang, plan.TargetLang, c.reset))
+	row("", fmt.Sprintf("%sLC_MESSAGES=%s  LANGUAGE=%s%s", c.cyan, plan.TargetLang, plan.LanguageVar, c.reset))
+
+	if plan.ProxyNote != "" {
+		row("代理环境变量", fmt.Sprintf("%s%s%s", c.yellow, plan.ProxyNote, c.reset))
+	}
+	if plan.ExitLabel != "" {
+		row("当前出口节点", fmt.Sprintf("%s%s%s", c.bold, plan.ExitLabel, c.reset))
+	}
+	row("启动目标命令", fmt.Sprintf("%s%s%s", c.bold, plan.FullCommand, c.reset))
+
+	fmt.Fprintf(w, "%s╰─ %s%s\n\n", borderCol, footerText, c.reset)
+}
+
 // RenderHistory prints saved local history entries.
 func RenderHistory(w io.Writer, entries []history.Entry, opts Options) error {
 	if opts.JSON {

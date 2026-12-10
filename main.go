@@ -18,7 +18,7 @@ import (
 	"github.com/tu95/trap/internal/render"
 )
 
-const version = "0.4.0"
+const version = "0.4.1"
 
 func main() {
 	// Subcommand: `trap history [clear]`
@@ -251,6 +251,9 @@ func runWrappedCommand(cmdArgs []string, cfg wrapConfig) {
 	doCheckAndConfirm := (defaultCheck && !cfg.noCheck) || cfg.checkFirst
 
 	var tz, locale, exitLabel string
+	var localTZ, localLang string
+	var risky bool
+	var riskReasons []string
 
 	if doCheckAndConfirm {
 		opts := cfg.checkOpts
@@ -267,6 +270,11 @@ func runWrappedCommand(cmdArgs []string, cfg wrapConfig) {
 		if err := render.RenderReport(os.Stdout, rep, nil, cfg.renderOpts); err != nil {
 			fmt.Fprintf(os.Stderr, "输出错误: %v\n", err)
 			os.Exit(1)
+		}
+
+		if rep.Environment != nil {
+			localTZ = rep.Environment.LocalTZ
+			localLang = rep.Environment.LocalLang
 		}
 
 		// Extract exit IP, country code, and timezone from report
@@ -299,18 +307,20 @@ func runWrappedCommand(cmdArgs []string, cfg wrapConfig) {
 		tz = firstNonEmpty(cfg.overrideTZ, repTZ, "America/Los_Angeles")
 		locale = firstNonEmpty(cfg.overrideLang, checker.LocaleForCountry(cc), "en_US.UTF-8")
 
+		displayIP := exitIP
+		if cfg.renderOpts.MaskIP && displayIP != "" {
+			displayIP = checker.MaskIP(displayIP)
+		}
 		locMeta := strings.Join(compactNonEmpty(cc, city), " · ")
-		if exitIP != "" && locMeta != "" {
-			exitLabel = fmt.Sprintf("%s (%s)", exitIP, locMeta)
-		} else if exitIP != "" {
-			exitLabel = exitIP
+		if displayIP != "" && locMeta != "" {
+			exitLabel = fmt.Sprintf("%s (%s)", displayIP, locMeta)
+		} else if displayIP != "" {
+			exitLabel = displayIP
 		} else {
 			exitLabel = "出口未知"
 		}
 
 		// Assess whether to default confirmation to No (risky) or Yes (normal)
-		risky := false
-		var riskReasons []string
 		if rep.Risk != nil && rep.Risk.Restricted {
 			risky = true
 			riskReasons = append(riskReasons, "受限地区 "+rep.Risk.RestrictedName)
@@ -333,16 +343,38 @@ func runWrappedCommand(cmdArgs []string, cfg wrapConfig) {
 			}
 		}
 
+		proxyNote := ""
+		if cfg.checkOpts.Direct {
+			proxyNote = "强制直连（已清除 HTTP_PROXY / HTTPS_PROXY / ALL_PROXY）"
+		} else if cfg.checkOpts.ProxyURL != "" {
+			proxyNote = "注入代理 " + cfg.checkOpts.ProxyURL
+		}
+
+		if !cfg.quiet {
+			render.RenderLaunchPlan(os.Stdout, render.LaunchPlan{
+				Command:     cmdName,
+				FullCommand: strings.Join(cmdArgs, " "),
+				ExitLabel:   exitLabel,
+				LocalTZ:     localTZ,
+				LocalLang:   localLang,
+				TargetTZ:    tz,
+				TargetLang:  locale,
+				LanguageVar: localeToLanguage(locale),
+				ProxyNote:   proxyNote,
+				Risky:       risky,
+				RiskReasons: riskReasons,
+			}, cfg.renderOpts)
+		}
+
 		if !cfg.autoYes {
 			var prompt string
 			defaultYes := !risky
 			if risky {
-				reasonStr := strings.Join(riskReasons, " / ")
-				prompt = fmt.Sprintf("%s%s⚠ 检测到风险 (%s)，仍要以 TZ=%s LANG=%s 启动 %s 吗？[y/N]: %s",
-					cBold, cYellow, reasonStr, tz, locale, cmdName, cReset)
+				prompt = fmt.Sprintf("%s%s⚠ 仍要以以上伪装环境强制启动 %s 吗？[y/N]: %s",
+					cBold, cYellow, cmdName, cReset)
 			} else {
-				prompt = fmt.Sprintf("%s%s? 是否以伪装环境 (TZ=%s LANG=%s) 启动 %s？[Y/n]: %s",
-					cBold, cCyan, tz, locale, cmdName, cReset)
+				prompt = fmt.Sprintf("%s%s▸ 按 Enter 回车确认，以以上伪装环境启动 %s [Y/n]: %s",
+					cBold, cGreen, cmdName, cReset)
 			}
 			ok := askConfirm(prompt, defaultYes)
 			if !ok {
@@ -414,13 +446,17 @@ func runWrappedCommand(cmdArgs []string, cfg wrapConfig) {
 	}
 
 	if !cfg.quiet {
-		fmt.Fprintf(os.Stderr, "%s[trap]%s %s %s→%s %sTZ=%s LANG=%s%s %s| exec %s%s\n",
-			cCyan, cReset,
-			exitLabel,
-			cDim, cReset,
-			cGreen, tz, locale, cReset,
-			cDim, strings.Join(cmdArgs, " "), cReset,
-		)
+		if doCheckAndConfirm {
+			fmt.Fprintf(os.Stderr, "%s[trap]%s 正在启动 %s%s%s...\n", cGreen, cReset, cBold, strings.Join(cmdArgs, " "), cReset)
+		} else {
+			fmt.Fprintf(os.Stderr, "%s%s[trap 环境伪装]%s %s  %s→%s  %s%sTZ=%s  LANG=%s  LC_ALL=%s%s\n",
+				cBold, cGreen, cReset,
+				exitLabel,
+				cDim, cReset,
+				cBold, cCyan, tz, locale, locale, cReset,
+			)
+			fmt.Fprintf(os.Stderr, "%s[trap] exec %s%s\n", cDim, strings.Join(cmdArgs, " "), cReset)
+		}
 	}
 
 	env := buildEnv(os.Environ(), overrides, unsetKeys)
