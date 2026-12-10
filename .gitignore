@@ -1,0 +1,19 @@
+# Compiled binaries
+/trap
+*.exe
+*.dll
+*.so
+*.dylib
+/dist/
+/build/
+
+# Go test / coverage artifacts
+*.test
+*.out
+coverage.txt
+
+# OS & editor files
+.DS_Store
+.idea/
+.vscode/
+*.swp

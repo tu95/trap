@@ -1,0 +1,525 @@
+package render
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/tu95/trap/internal/checker"
+	"github.com/tu95/trap/internal/history"
+)
+
+// Options controls terminal formatting.
+type Options struct {
+	MaskIP  bool
+	NoColor bool
+	JSON    bool
+}
+
+type palette struct {
+	reset       string
+	bold        string
+	dim         string
+	red         string
+	brightGreen string
+	green       string
+	yellow      string
+	amber       string
+	cyan        string
+	orange      string
+	gray        string
+}
+
+func makePalette(noColor bool) palette {
+	if noColor || os.Getenv("NO_COLOR") != "" || !isTerminal(os.Stdout) {
+		return palette{}
+	}
+	return palette{
+		reset:       "\033[0m",
+		bold:        "\033[1m",
+		dim:         "\033[2m",
+		red:         "\033[91m",
+		brightGreen: "\033[92m",
+		green:       "\033[32m",
+		yellow:      "\033[93m",
+		amber:       "\033[38;5;208m", // vivid orange for poor score (25-49)
+		cyan:        "\033[36m",
+		orange:      "\033[38;5;173m", // Claude warm terracotta
+		gray:        "\033[90m",
+	}
+}
+
+func isTerminal(f *os.File) bool {
+	fi, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	return (fi.Mode() & os.ModeCharDevice) != 0
+}
+
+// RenderReport writes the full trap report to w (JSON or formatted ANSI terminal UI).
+func RenderReport(w io.Writer, rep *checker.Report, hist []history.Entry, opts Options) error {
+	if opts.JSON {
+		enc := json.NewEncoder(w)
+		enc.SetIndent("", "  ")
+		return enc.Encode(rep)
+	}
+
+	c := makePalette(opts.NoColor)
+	ipStr := func(ip string) string {
+		if ip == "" {
+			return c.gray + "获取失败" + c.reset
+		}
+		if opts.MaskIP {
+			return checker.MaskIP(ip)
+		}
+		return ip
+	}
+
+	// Header
+	headerTitle := "trap · Claude AI IP 纯净度与风险检测"
+	if rep.Profile == "agy" {
+		headerTitle = "trap · AGY (Gemini & Antigravity) IP 纯净度与可用性检测"
+	}
+	fmt.Fprintf(w, "\n%s%s╭─ %s%s\n", c.bold, c.orange, headerTitle, c.reset)
+	fmt.Fprintf(w, "%s╰─ 本地直跑 · 0 上报 · 耗时 %.2fs%s\n", c.gray, float64(rep.DurationMs)/1000.0, c.reset)
+
+	if rep.IPv6Detected {
+		fmt.Fprintf(w, "\n%s⚠ 检测到 IPv6 出口：不建议采用 IPv6 访问 AI 服务，容易触发风控。%s\n", c.yellow, c.reset)
+	}
+
+	// 1. Exit IPs (skip CN/CF in --ip manual mode)
+	if !rep.TargetMode {
+		section(w, c, "出口 IP 分流探测")
+		renderExitLine(w, c, "中国出口 IPv4", rep.CNExit, ipStr)
+		if rep.Profile == "agy" {
+			renderExitLine(w, c, "代理出口 IP", rep.CFExit, ipStr)
+		} else {
+			renderExitLine(w, c, "Cloudflare 出口", rep.CFExit, ipStr)
+			renderExitLine(w, c, "Claude AI 出口", rep.ClaudeExit, ipStr)
+		}
+	} else if rep.ClaudeExit != nil {
+		section(w, c, "目标 IP")
+		renderExitLine(w, c, "查询目标 IP", rep.ClaudeExit, ipStr)
+	}
+
+	// 2. IP Properties & Security
+	if rep.Risk != nil {
+		r := rep.Risk
+		section(w, c, "IP 属性与安全检测")
+		locParts := compactStrings(r.Country, r.Region, r.City)
+		loc := strings.Join(locParts, " · ")
+		if loc == "" {
+			loc = "未知"
+		}
+		kv(w, c, "归属地区", loc)
+		kv(w, c, "IP 属性", formatIPType(c, r))
+		asnLine := compactStrings(r.ASN, r.ASOrg)
+		if len(asnLine) == 0 {
+			kv(w, c, "ASN / 运营商", "未知")
+		} else {
+			kv(w, c, "ASN / 运营商", strings.Join(asnLine, " "))
+		}
+
+		secLine := fmt.Sprintf("VPN %s  ·  代理 %s  ·  Tor %s  ·  机器人 %s  ·  滥用 %s",
+			boolBadge(c, r.IsVPN, "是", "未检测到"),
+			boolBadge(c, r.IsProxy, "是", "未检测到"),
+			boolBadge(c, r.IsTor, "是", "未检测到"),
+			boolBadge(c, r.IsCrawler, "是", "否"),
+			boolBadge(c, r.IsAbuser, "有记录", "无记录"),
+		)
+		if r.AbuserScore != "" {
+			secLine += fmt.Sprintf(" %s(%s)%s", c.dim, r.AbuserScore, c.reset)
+		}
+		kv(w, c, "安全标签", secLine)
+	}
+
+	// 3. AI Availability & Official Status (Claude, ChatGPT, Google Gemini & Antigravity)
+	if rep.Availability != nil {
+		section(w, c, "AI 可用性与服务状态")
+		claudeRestricted := rep.Risk != nil && rep.Risk.Restricted
+		for _, ep := range rep.Availability.Endpoints {
+			epRestricted := false
+			if ep.Name == "claude.ai" || ep.Name == "anthropic.com" {
+				epRestricted = claudeRestricted
+			} else if ep.CountryCode != "" && checker.RestrictedName(ep.CountryCode) != "" {
+				epRestricted = true
+			}
+
+			var val string
+			if epRestricted {
+				val = fmt.Sprintf("%s✗ 不可访问 (受限地区)%s", c.red, c.reset)
+			} else if ep.Blocked {
+				val = fmt.Sprintf("%s✗ 被拦截 (HTTP %d, %dms)%s", c.red, ep.StatusCode, ep.LatencyMs, c.reset)
+			} else if ep.OK {
+				col, lbl := latencyBadge(c, ep.LatencyMs)
+				val = fmt.Sprintf("%s✓ %s%s %s(%dms, HTTP %d)%s", col, lbl, c.reset, c.dim, ep.LatencyMs, ep.StatusCode, c.reset)
+			} else {
+				val = fmt.Sprintf("%s✗ 不可访问%s %s(%s)%s", c.red, c.reset, c.dim, truncate(ep.Error, 48), c.reset)
+			}
+			kv(w, c, ep.Name, val)
+		}
+		for _, st := range rep.Availability.ServiceStatuses {
+			label := st.Provider + " 官方状态"
+			if st.Error != "" {
+				kv(w, c, label, c.gray+"查询失败"+c.reset)
+				continue
+			}
+			col := c.green
+			if st.Indicator == "minor" || st.Indicator == "maintenance" {
+				col = c.yellow
+			} else if st.Indicator == "major" || st.Indicator == "critical" {
+				col = c.red
+			}
+			kv(w, c, label, fmt.Sprintf("%s● %s%s %s(%s)%s", col, st.Label, c.reset, c.dim, st.Description, c.reset))
+		}
+	}
+
+	// 4. Leak Detection (DNS + UDP STUN)
+	if rep.DNSLeak != nil || rep.UDPLeak != nil {
+		section(w, c, "泄露检测 (DNS & UDP)")
+		if d := rep.DNSLeak; d != nil {
+			col := c.green
+			icon := "✓"
+			if d.Leaked {
+				col = c.yellow
+				icon = "⚠"
+			}
+			kv(w, c, "DNS 泄露", fmt.Sprintf("%s%s %s%s", col, icon, d.Status, c.reset))
+			for i, s := range d.Servers {
+				if i >= 3 {
+					break
+				}
+				tag := ""
+				if s.Note != "" {
+					tag += fmt.Sprintf(" %s[%s]%s", c.dim, s.Note, c.reset)
+				}
+				if s.IsChina && d.Leaked {
+					tag += fmt.Sprintf(" %s[中国DNS]%s", c.yellow, c.reset)
+				}
+				extra := strings.Join(compactStrings(s.CountryCode, s.ISP), " · ")
+				if extra != "" {
+					extra = " " + c.dim + "(" + extra + ")" + c.reset
+				}
+				label := "DNS 出口"
+				if i > 0 {
+					label = ""
+				}
+				kv(w, c, label, ipStr(s.IP)+extra+tag)
+			}
+			if len(d.Servers) == 0 && len(d.LocalDNS) > 0 {
+				kv(w, c, "本机 DNS", c.dim+strings.Join(d.LocalDNS, ", ")+c.reset)
+			}
+		}
+
+		if u := rep.UDPLeak; u != nil {
+			col := c.green
+			icon := "✓"
+			if u.Leaked {
+				col = c.yellow
+				icon = "⚠"
+			}
+			kv(w, c, "UDP STUN 泄露", fmt.Sprintf("%s%s %s%s", col, icon, u.Status, c.reset))
+			if u.PublicIP != "" {
+				extra := strings.Join(compactStrings(u.CC, u.Country), " ")
+				if extra != "" {
+					extra = " " + c.dim + "(" + extra + ")" + c.reset
+				}
+				kv(w, c, "UDP 出口 IP", ipStr(u.PublicIP)+extra)
+			}
+		}
+	}
+
+	// 5. Local Environment Consistency
+	if env := rep.Environment; env != nil {
+		section(w, c, "本地环境一致性")
+		var tzBadge string
+		switch env.TZStatus {
+		case "match":
+			tzBadge = fmt.Sprintf("%s✓ 时区一致%s %s", c.green, c.reset, env.TZDetail)
+		case "warn_cn":
+			tzBadge = fmt.Sprintf("%s⚠ 不推荐中国大陆时区%s %s(%s)%s", c.yellow, c.reset, c.dim, env.TZDetail, c.reset)
+		case "mismatch":
+			tzBadge = fmt.Sprintf("%s⚠ 时区不一致%s %s(%s)%s", c.yellow, c.reset, c.dim, env.TZDetail, c.reset)
+		default:
+			tzBadge = env.TZDetail
+		}
+		kv(w, c, "系统时区", tzBadge)
+
+		var langBadge string
+		switch env.LangStatus {
+		case "match":
+			langBadge = fmt.Sprintf("%s✓ 语言一致%s %s", c.green, c.reset, env.LocalLang)
+		case "mismatch":
+			langBadge = fmt.Sprintf("%s⚠ 语言不一致%s %s(本地: %s, 出口常用: %s)%s",
+				c.yellow, c.reset, c.dim, env.LocalLang, strings.Join(env.ExpectedLang, "/"), c.reset)
+		default:
+			langBadge = env.LocalLang
+		}
+		kv(w, c, "系统语言", langBadge)
+		kv(w, c, "当前代理", c.dim+env.ProxySummary+c.reset)
+	}
+
+	// 6. Recent Local History (show compact summary if > 1 entries)
+	if len(hist) > 1 {
+		section(w, c, "近期 Claude 出口历史 (仅本地存储)")
+		limit := len(hist)
+		if limit > 5 {
+			limit = 5
+		}
+		for i := 0; i < limit; i++ {
+			h := hist[i]
+			ts := h.Time.Local().Format("01-02 15:04")
+			if i == 0 {
+				ts += " (当前)"
+			}
+			scorePart := ""
+			if h.TrustScore != nil {
+				scorePart = fmt.Sprintf(" · %d分", *h.TrustScore)
+			}
+			locPart := strings.Join(compactStrings(h.CountryCode, h.Location), " ")
+			if locPart != "" {
+				locPart = " " + c.dim + locPart + scorePart + c.reset
+			}
+			kv(w, c, ts, ipStr(h.IP)+locPart)
+		}
+	}
+
+	// Bottom section: Trust Score (with score gauge on the very last line, color-coded by score)
+	if r := rep.Risk; r != nil {
+		scoreTitle := "Claude 信任评分 (Trust Score)"
+		restrictedWarn := "切勿登录 Claude，极易封号！"
+		if rep.Profile == "agy" {
+			scoreTitle = "代理出口信任评分 (Trust Score)"
+			restrictedWarn = "不建议访问 Gemini / Antigravity，容易触发风控！"
+		}
+		section(w, c, scoreTitle)
+
+		if r.Restricted {
+			kv(w, c, "支持地区", fmt.Sprintf("%s✗ 受限地区 (%s) — %s%s", c.red, r.RestrictedName, restrictedWarn, c.reset))
+		} else if r.CountryCode != "" {
+			kv(w, c, "支持地区", fmt.Sprintf("%s✓ 正常 (%s)%s", c.green, r.CountryCode, c.reset))
+		} else {
+			kv(w, c, "支持地区", c.gray+"未知"+c.reset)
+		}
+
+		if len(r.Sources) > 0 {
+			kv(w, c, "情报数据源", c.dim+strings.Join(r.Sources, " + ")+c.reset)
+		}
+
+		if r.TrustScore == nil {
+			kv(w, c, "信任评分", c.gray+"— 无数据"+c.reset)
+		} else {
+			score := *r.TrustScore
+			scoreColor := scoreColorFor(c, score, r.Restricted)
+			bar := gaugeBar(score, 28, scoreColor, c.gray, c.reset)
+			kv(w, c, "信任评分", fmt.Sprintf("%s %s%s%d/100 [%s]%s", bar, c.bold, scoreColor, score, r.Grade, c.reset))
+		}
+	}
+
+	fmt.Fprintln(w)
+	return nil
+}
+
+// RenderHistory prints saved local history entries.
+func RenderHistory(w io.Writer, entries []history.Entry, opts Options) error {
+	if opts.JSON {
+		enc := json.NewEncoder(w)
+		enc.SetIndent("", "  ")
+		return enc.Encode(entries)
+	}
+	c := makePalette(opts.NoColor)
+	fmt.Fprintf(w, "\n%s%s╭─ trap · 本地 Claude 出口 IP 历史记录%s\n", c.bold, c.orange, c.reset)
+	if len(entries) == 0 {
+		fmt.Fprintf(w, "%s╰─ 暂无历史记录%s\n\n", c.gray, c.reset)
+		return nil
+	}
+	for i, h := range entries {
+		ip := h.IP
+		if opts.MaskIP {
+			ip = checker.MaskIP(ip)
+		}
+		ts := h.Time.Local().Format("2006-01-02 15:04")
+		cur := ""
+		if i == 0 {
+			cur = fmt.Sprintf(" %s(最近)%s", c.green, c.reset)
+		}
+		score := ""
+		if h.TrustScore != nil {
+			score = fmt.Sprintf(" [%d分]", *h.TrustScore)
+		}
+		loc := strings.Join(compactStrings(h.CountryCode, h.Location), " ")
+		fmt.Fprintf(w, "  %s%s%s  %-18s  %s%s%s%s\n", c.dim, ts, c.reset, ip, loc, c.cyan, score, c.reset+cur)
+	}
+	fmt.Fprintln(w)
+	return nil
+}
+
+func renderExitLine(w io.Writer, c palette, label string, ex *checker.ExitIP, ipStr func(string) string) {
+	if ex == nil || ex.IP == "" {
+		errMsg := "获取失败"
+		if ex != nil && ex.Error != "" {
+			errMsg = "获取失败 (" + truncate(ex.Error, 36) + ")"
+		}
+		kv(w, c, label, c.gray+errMsg+c.reset)
+		return
+	}
+	meta := compactStrings(ex.CountryCode, ex.Country, ex.City, ex.ISP)
+	suffix := ""
+	if len(meta) > 0 {
+		suffix = "  " + c.dim + strings.Join(meta, " · ") + c.reset
+	}
+	if ex.Colo != "" {
+		suffix += fmt.Sprintf(" %s[%s]%s", c.gray, ex.Colo, c.reset)
+	}
+	kv(w, c, label, c.bold+ipStr(ex.IP)+c.reset+suffix)
+}
+
+func section(w io.Writer, c palette, title string) {
+	fmt.Fprintf(w, "\n%s%s▸ %s%s\n", c.bold, c.cyan, title, c.reset)
+}
+
+func kv(w io.Writer, c palette, label, val string) {
+	padded := padDisplayRight(label, 18)
+	fmt.Fprintf(w, "  %s%s%s  %s\n", c.gray, padded, c.reset, val)
+}
+
+func formatIPType(c palette, r *checker.RiskReport) string {
+	var base string
+	if r.IsResidential != nil {
+		if *r.IsResidential {
+			base = fmt.Sprintf("%s家庭住宅 IP%s", c.green, c.reset)
+		} else {
+			base = fmt.Sprintf("%s机房 / 非住宅 IP%s", c.yellow, c.reset)
+		}
+	} else {
+		base = c.gray + "未知" + c.reset
+	}
+	var tags []string
+	if r.CompanyType != "" {
+		tags = append(tags, r.CompanyType)
+	}
+	if r.IsMobile != nil && *r.IsMobile {
+		tags = append(tags, "移动网络")
+	}
+	if r.IsBroadcast != nil {
+		if *r.IsBroadcast {
+			tags = append(tags, "广播IP")
+		} else {
+			tags = append(tags, "原生IP")
+		}
+	}
+	if len(tags) > 0 {
+		base += fmt.Sprintf(" %s(%s)%s", c.dim, strings.Join(tags, ", "), c.reset)
+	}
+	return base
+}
+
+func boolBadge(c palette, val *bool, yesText, noText string) string {
+	if val == nil {
+		return c.gray + "未知" + c.reset
+	}
+	if *val {
+		return c.red + yesText + c.reset
+	}
+	return c.green + noText + c.reset
+}
+
+func scoreColorFor(c palette, score int, restricted bool) string {
+	if restricted || score < 25 {
+		return c.red // 红色: 可疑 / 受限
+	}
+	if score < 50 {
+		return c.amber // 橙色: 中性
+	}
+	if score < 80 {
+		return c.yellow // 黄色: 良好
+	}
+	if score < 95 {
+		return c.cyan // 青色: 纯净
+	}
+	return c.brightGreen // 亮绿: 极度纯净
+}
+
+func latencyBadge(c palette, ms int64) (string, string) {
+	switch {
+	case ms < 250:
+		return c.green, "正常"
+	case ms < 500:
+		return c.cyan, "良好"
+	default:
+		return c.yellow, "较慢"
+	}
+}
+
+func gaugeBar(score, width int, fillColor, emptyColor, reset string) string {
+	if score < 0 {
+		score = 0
+	}
+	if score > 100 {
+		score = 100
+	}
+	filled := (score*width + 50) / 100
+	if filled > width {
+		filled = width
+	}
+	return fmt.Sprintf("[%s%s%s%s%s]",
+		fillColor, strings.Repeat("█", filled),
+		emptyColor, strings.Repeat("░", width-filled),
+		reset)
+}
+
+func compactStrings(vals ...string) []string {
+	var out []string
+	seen := make(map[string]bool)
+	for _, v := range vals {
+		v = strings.TrimSpace(v)
+		if v == "" {
+			continue
+		}
+		low := strings.ToLower(v)
+		if seen[low] {
+			continue
+		}
+		seen[low] = true
+		out = append(out, v)
+	}
+	return out
+}
+
+func truncate(s string, maxRunes int) string {
+	if utf8.RuneCountInString(s) <= maxRunes {
+		return s
+	}
+	rs := []rune(s)
+	return string(rs[:maxRunes-1]) + "…"
+}
+
+// padDisplayRight pads s with spaces so its terminal display width reaches targetWidth (CJK runes count as 2).
+func padDisplayRight(s string, targetWidth int) string {
+	w := 0
+	for _, r := range s {
+		if isWideRune(r) {
+			w += 2
+		} else {
+			w++
+		}
+	}
+	if w >= targetWidth {
+		return s
+	}
+	return s + strings.Repeat(" ", targetWidth-w)
+}
+
+func isWideRune(r rune) bool {
+	return (r >= 0x1100 && r <= 0x115F) ||
+		(r >= 0x2E80 && r <= 0x9FFF) ||
+		(r >= 0xAC00 && r <= 0xD7A3) ||
+		(r >= 0xF900 && r <= 0xFAFF) ||
+		(r >= 0xFE10 && r <= 0xFE6F) ||
+		(r >= 0xFF00 && r <= 0xFF60) ||
+		(r >= 0x20000 && r <= 0x2FFFD)
+}

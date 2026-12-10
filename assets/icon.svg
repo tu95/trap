@@ -1,0 +1,192 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" fill="none">
+  <defs>
+    <!-- Base obsidian squircle gradient -->
+    <linearGradient id="bgGrad" x1="64" y1="24" x2="448" y2="488" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1B2330"/>
+      <stop offset="48%" stop-color="#0E131B"/>
+      <stop offset="100%" stop-color="#07090E"/>
+    </linearGradient>
+
+    <!-- Outer metallic glass rim -->
+    <linearGradient id="rimGrad" x1="256" y1="24" x2="256" y2="488" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#475569" stop-opacity="0.9"/>
+      <stop offset="35%" stop-color="#263140" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#111720" stop-opacity="0.85"/>
+    </linearGradient>
+
+    <!-- Ambient warm terracotta glow -->
+    <radialGradient id="warmGlow" cx="50%" cy="44%" r="46%">
+      <stop offset="0%" stop-color="#D97757" stop-opacity="0.30"/>
+      <stop offset="55%" stop-color="#D97757" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#D97757" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Ambient emerald core glow -->
+    <radialGradient id="coreGlow" cx="50%" cy="50%" r="28%">
+      <stop offset="0%" stop-color="#34D399" stop-opacity="0.36"/>
+      <stop offset="58%" stop-color="#22D3EE" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#22D3EE" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Claude terracotta metallic gradient for the trap jaws -->
+    <linearGradient id="jawTopGrad" x1="128" y1="96" x2="384" y2="246" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F8B99D"/>
+      <stop offset="45%" stop-color="#E07D5C"/>
+      <stop offset="100%" stop-color="#B95233"/>
+    </linearGradient>
+
+    <linearGradient id="jawBotGrad" x1="128" y1="266" x2="384" y2="416" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#E98E6E"/>
+      <stop offset="52%" stop-color="#CA6241"/>
+      <stop offset="100%" stop-color="#963B21"/>
+    </linearGradient>
+
+    <!-- Subtle inner highlight for jaw bevels -->
+    <linearGradient id="jawHighlight" x1="256" y1="100" x2="256" y2="236" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFE4D6" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#FFE4D6" stop-opacity="0"/>
+    </linearGradient>
+
+    <!-- Emerald -> Cyan gradient for the verified clean core -->
+    <linearGradient id="emeraldGrad" x1="196" y1="192" x2="316" y2="320" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6EE7B7"/>
+      <stop offset="50%" stop-color="#34D399"/>
+      <stop offset="100%" stop-color="#06B6D4"/>
+    </linearGradient>
+
+    <!-- Core interior subtle glass fill -->
+    <linearGradient id="coreFill" x1="256" y1="184" x2="256" y2="328" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#13262A"/>
+      <stop offset="55%" stop-color="#0B141A"/>
+      <stop offset="100%" stop-color="#081016"/>
+    </linearGradient>
+
+    <filter id="dropShadow" x="-15%" y="-15%" width="130%" height="130%">
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#000000" flood-opacity="0.58"/>
+    </filter>
+
+    <filter id="coreShadow" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="3" stdDeviation="11" flood-color="#10B981" flood-opacity="0.48"/>
+    </filter>
+
+    <clipPath id="squircleClip">
+      <rect x="24" y="24" width="464" height="464" rx="108"/>
+    </clipPath>
+  </defs>
+
+  <!-- Main rounded icon plate -->
+  <rect x="24" y="24" width="464" height="464" rx="108" fill="url(#bgGrad)"/>
+
+  <g clip-path="url(#squircleClip)">
+    <!-- Ambient glows -->
+    <rect x="24" y="24" width="464" height="464" fill="url(#warmGlow)"/>
+    <rect x="24" y="24" width="464" height="464" fill="url(#coreGlow)"/>
+
+    <!-- Subtle radar rings -->
+    <circle cx="256" cy="256" r="180" stroke="#FFFFFF" stroke-opacity="0.055" stroke-width="1.5"/>
+    <circle cx="256" cy="256" r="134" stroke="#FFFFFF" stroke-opacity="0.06" stroke-width="1.5" stroke-dasharray="5 9"/>
+    <circle cx="256" cy="256" r="88" stroke="#34D399" stroke-opacity="0.16" stroke-width="1.5"/>
+
+    <!-- Cardinal precision ticks -->
+    <g stroke="#94A3B8" stroke-opacity="0.28" stroke-width="2.2" stroke-linecap="round">
+      <line x1="256" y1="54" x2="256" y2="74"/>
+      <line x1="256" y1="438" x2="256" y2="458"/>
+      <line x1="54" y1="256" x2="74" y2="256"/>
+      <line x1="438" y1="256" x2="458" y2="256"/>
+    </g>
+
+    <!-- Corner viewfinder brackets -->
+    <g stroke="#64748B" stroke-opacity="0.42" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M 86 122 L 86 94 C 86 89.6 89.6 86 94 86 L 122 86"/>
+      <path d="M 426 122 L 426 94 C 426 89.6 422.4 86 418 86 L 390 86"/>
+      <path d="M 86 390 L 86 418 C 86 422.4 89.6 426 94 426 L 122 426"/>
+      <path d="M 426 390 L 426 418 C 426 422.4 422.4 426 418 426 L 390 426"/>
+    </g>
+
+    <!-- Main architectural Signal Trap Emblem (fused jaws with integrated clamp teeth) -->
+    <g filter="url(#dropShadow)">
+      <!-- Upper trap jaw with integrated inward bevel teeth -->
+      <path d="M 116 234
+               L 116 180
+               L 194 102
+               L 318 102
+               L 396 180
+               L 396 234
+               L 354 234
+               L 354 196
+               L 322 164
+               L 302 184
+               L 276 158
+               L 292 142
+               L 220 142
+               L 236 158
+               L 210 184
+               L 190 164
+               L 158 196
+               L 158 234
+               Z"
+            fill="url(#jawTopGrad)"/>
+
+      <!-- Crisp top metallic bevel highlight on upper jaw -->
+      <path d="M 118 181 L 195 104 L 317 104 L 394 181"
+            stroke="url(#jawHighlight)"
+            stroke-width="2.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"/>
+
+      <!-- Lower trap jaw with integrated inward bevel teeth -->
+      <path d="M 116 278
+               L 158 278
+               L 158 316
+               L 190 348
+               L 210 328
+               L 236 354
+               L 220 370
+               L 292 370
+               L 276 354
+               L 302 328
+               L 322 348
+               L 354 316
+               L 354 278
+               L 396 278
+               L 396 332
+               L 318 410
+               L 194 410
+               L 116 332
+               Z"
+            fill="url(#jawBotGrad)"/>
+
+      <!-- Left & right emerald signal-lock latches -->
+      <rect x="116" y="248" width="28" height="16" rx="5" fill="url(#emeraldGrad)"/>
+      <rect x="368" y="248" width="28" height="16" rx="5" fill="url(#emeraldGrad)"/>
+    </g>
+
+    <!-- Central verified purity hexagon core -->
+    <g filter="url(#coreShadow)">
+      <path d="M 256 184
+               L 318 220
+               L 318 292
+               L 256 328
+               L 194 292
+               L 194 220
+               Z"
+            fill="url(#coreFill)"
+            stroke="url(#emeraldGrad)"
+            stroke-width="7.5"
+            stroke-linejoin="round"/>
+
+      <!-- Verified check mark -->
+      <path d="M 227 258 L 246 277 L 287 235"
+            stroke="url(#emeraldGrad)"
+            stroke-width="11.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"/>
+    </g>
+
+    <!-- Subtle top specular reflection highlight -->
+    <path d="M 132 25 L 380 25" stroke="#FFFFFF" stroke-opacity="0.24" stroke-width="2" stroke-linecap="round"/>
+  </g>
+
+  <!-- Crisp outer border stroke -->
+  <rect x="24.75" y="24.75" width="462.5" height="462.5" rx="107.25" stroke="url(#rimGrad)" stroke-width="1.5"/>
+</svg>
