@@ -18,7 +18,7 @@ import (
 	"github.com/tu95/trap/internal/render"
 )
 
-const version = "0.4.1"
+const version = "0.0.1"
 
 func main() {
 	// Subcommand: `trap history [clear]`

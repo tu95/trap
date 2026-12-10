@@ -48,7 +48,7 @@ trap 安装 / 卸载脚本 (macOS Apple Silicon & Intel)
 选项:
   --uninstall, -u, uninstall   卸载 trap 并清理写入的环境变量配置
   --purge                      卸载时一并删除本地历史记录目录
-  --version <tag>              安装指定版本 (如 v0.4.0，默认 latest)
+  --version <tag>              安装指定版本 (如 v0.0.1，默认 latest)
   --dir <path>                 指定安装目录 (默认 ~/.local/bin)
   -y, --yes                    跳过 Enter 回车确认，自动执行
   -h, --help                   显示帮助信息
