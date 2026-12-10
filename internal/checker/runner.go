@@ -16,6 +16,7 @@ type Report struct {
 	CNExit       *ExitIP             `json:"cn_exit,omitempty"`
 	CFExit       *ExitIP             `json:"cloudflare_exit,omitempty"`
 	ClaudeExit   *ExitIP             `json:"claude_exit,omitempty"`
+	OpenAIExit   *ExitIP             `json:"openai_exit,omitempty"`
 	Risk         *RiskReport         `json:"risk,omitempty"`
 	Availability *AvailabilityReport `json:"availability,omitempty"`
 	DNSLeak      *DNSLeakReport      `json:"dns_leak,omitempty"`
@@ -57,8 +58,10 @@ func Run(ctx context.Context, opts Options) *Report {
 		cn     ExitIP
 		cf     ExitIP
 		claude ExitIP
+		openai ExitIP
 	)
-	if opts.Profile == "agy" {
+	switch opts.Profile {
+	case "agy", "gemini":
 		wg1.Add(2)
 		go func() { defer wg1.Done(); cn = FetchCNIP(ctx, client) }()
 		go func() { defer wg1.Done(); cf = FetchCloudflareIP(ctx, client) }()
@@ -68,18 +71,44 @@ func Run(ctx context.Context, opts Options) *Report {
 		if IsIPv6(cn.IP) || IsIPv6(cf.IP) {
 			rep.IPv6Detected = true
 		}
-	} else {
+	case "codex":
+		wg1.Add(3)
+		go func() { defer wg1.Done(); cn = FetchCNIP(ctx, client) }()
+		go func() { defer wg1.Done(); cf = FetchCloudflareIP(ctx, client) }()
+		go func() { defer wg1.Done(); openai = FetchOpenAIIP(ctx, client) }()
+		wg1.Wait()
+		rep.CNExit = &cn
+		rep.CFExit = &cf
+		rep.OpenAIExit = &openai
+		if IsIPv6(cn.IP) || IsIPv6(cf.IP) || IsIPv6(openai.IP) {
+			rep.IPv6Detected = true
+		}
+	case "claude":
 		wg1.Add(3)
 		go func() { defer wg1.Done(); cn = FetchCNIP(ctx, client) }()
 		go func() { defer wg1.Done(); cf = FetchCloudflareIP(ctx, client) }()
 		go func() { defer wg1.Done(); claude = FetchClaudeIP(ctx, client) }()
 		wg1.Wait()
+		rep.CNExit = &cn
+		rep.CFExit = &cf
+		rep.ClaudeExit = &claude
+		if IsIPv6(cn.IP) || IsIPv6(cf.IP) || IsIPv6(claude.IP) {
+			rep.IPv6Detected = true
+		}
+	default:
+		wg1.Add(4)
+		go func() { defer wg1.Done(); cn = FetchCNIP(ctx, client) }()
+		go func() { defer wg1.Done(); cf = FetchCloudflareIP(ctx, client) }()
+		go func() { defer wg1.Done(); claude = FetchClaudeIP(ctx, client) }()
+		go func() { defer wg1.Done(); openai = FetchOpenAIIP(ctx, client) }()
+		wg1.Wait()
 
 		rep.CNExit = &cn
 		rep.CFExit = &cf
 		rep.ClaudeExit = &claude
+		rep.OpenAIExit = &openai
 
-		if IsIPv6(cn.IP) || IsIPv6(cf.IP) || IsIPv6(claude.IP) {
+		if IsIPv6(cn.IP) || IsIPv6(cf.IP) || IsIPv6(claude.IP) || IsIPv6(openai.IP) {
 			rep.IPv6Detected = true
 		}
 	}
@@ -121,9 +150,36 @@ func Run(ctx context.Context, opts Options) *Report {
 		}()
 	}
 
-	// Primary risk report on Claude exit IP (or CF/proxy exit IP in agy mode / fallback)
-	riskTargetIP := claude.IP
-	primaryCC := claude.CountryCode
+	// Enrich OpenAI GeoIP when not primary risk target
+	if openai.IP != "" && opts.Profile != "codex" {
+		wg2.Add(1)
+		go func() {
+			defer wg2.Done()
+			if g := FetchGeoInfo(ctx, client, openai.IP); g != nil {
+				openai.Country = g.Country
+				if g.CountryCode != "" {
+					openai.CountryCode = g.CountryCode
+				}
+				openai.Region = g.Region
+				openai.City = g.City
+				openai.ISP = g.ISP
+			}
+		}()
+	}
+
+	// Primary risk report target based on profile
+	var riskTargetIP, primaryCC string
+	switch opts.Profile {
+	case "codex":
+		riskTargetIP = openai.IP
+		primaryCC = openai.CountryCode
+	case "agy", "gemini":
+		riskTargetIP = cf.IP
+		primaryCC = cf.CountryCode
+	default:
+		riskTargetIP = claude.IP
+		primaryCC = claude.CountryCode
+	}
 	if riskTargetIP == "" {
 		riskTargetIP = cf.IP
 		primaryCC = cf.CountryCode
@@ -133,14 +189,24 @@ func Run(ctx context.Context, opts Options) *Report {
 		go func() {
 			defer wg2.Done()
 			rep.Risk = FetchRiskReport(ctx, client, riskTargetIP, true)
-			if claude.IP != "" && rep.Risk != nil {
-				claude.Country = rep.Risk.Country
-				if rep.Risk.CountryCode != "" {
-					claude.CountryCode = rep.Risk.CountryCode
+			if rep.Risk != nil {
+				if opts.Profile == "codex" && openai.IP != "" {
+					openai.Country = rep.Risk.Country
+					if rep.Risk.CountryCode != "" {
+						openai.CountryCode = rep.Risk.CountryCode
+					}
+					openai.Region = rep.Risk.Region
+					openai.City = rep.Risk.City
+					openai.ISP = rep.Risk.ASOrg
+				} else if claude.IP != "" {
+					claude.Country = rep.Risk.Country
+					if rep.Risk.CountryCode != "" {
+						claude.CountryCode = rep.Risk.CountryCode
+					}
+					claude.Region = rep.Risk.Region
+					claude.City = rep.Risk.City
+					claude.ISP = rep.Risk.ASOrg
 				}
-				claude.Region = rep.Risk.Region
-				claude.City = rep.Risk.City
-				claude.ISP = rep.Risk.ASOrg
 			}
 		}()
 	}

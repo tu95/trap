@@ -49,7 +49,7 @@ type statusPageV2Resp struct {
 }
 
 // CheckAvailability probes AI endpoints and official statuses according to profile.
-// When profile == "agy", it only checks Google Gemini and Google Antigravity.
+// Supported profiles: "", "all", "claude", "gemini", "agy", "codex".
 func CheckAvailability(ctx context.Context, client *http.Client, profile string) *AvailabilityReport {
 	type targetSpec struct {
 		name    string
@@ -58,28 +58,61 @@ func CheckAvailability(ctx context.Context, client *http.Client, profile string)
 	}
 
 	var targets []targetSpec
-	checkStatuses := true
-	if profile == "agy" {
+	checkClaudeStatus := false
+	checkOpenAIStatus := false
+
+	switch strings.ToLower(strings.TrimSpace(profile)) {
+	case "agy":
 		targets = []targetSpec{
 			{"gemini.google.com", "https://gemini.google.com/", false},
 			{"antigravity.google", "https://antigravity.google/", false},
 		}
-		checkStatuses = false
-	} else {
+	case "gemini":
+		targets = []targetSpec{
+			{"gemini.google.com", "https://gemini.google.com/", false},
+			{"generativelanguage.googleapis.com", "https://generativelanguage.googleapis.com/", false},
+		}
+	case "codex":
+		targets = []targetSpec{
+			{"chatgpt.com", "https://chatgpt.com/cdn-cgi/trace", true},
+			{"api.openai.com", "https://api.openai.com/v1/models", false},
+		}
+		checkOpenAIStatus = true
+	case "claude":
+		targets = []targetSpec{
+			{"claude.ai", "https://claude.ai/cdn-cgi/trace", true},
+			{"anthropic.com", "https://www.anthropic.com/cdn-cgi/trace", true},
+		}
+		checkClaudeStatus = true
+	default:
 		targets = []targetSpec{
 			{"claude.ai", "https://claude.ai/cdn-cgi/trace", true},
 			{"anthropic.com", "https://www.anthropic.com/cdn-cgi/trace", true},
 			{"chatgpt.com", "https://chatgpt.com/cdn-cgi/trace", true},
+			{"api.openai.com", "https://api.openai.com/v1/models", false},
 			{"gemini.google.com", "https://gemini.google.com/", false},
 			{"antigravity.google", "https://antigravity.google/", false},
 		}
+		checkClaudeStatus = true
+		checkOpenAIStatus = true
 	}
 
 	rep := &AvailabilityReport{
 		Endpoints: make([]EndpointCheck, len(targets)),
 	}
-	if checkStatuses {
-		rep.ServiceStatuses = make([]ServiceStatus, 2)
+	statusCount := 0
+	claudeStatusIdx := -1
+	openaiStatusIdx := -1
+	if checkClaudeStatus {
+		claudeStatusIdx = statusCount
+		statusCount++
+	}
+	if checkOpenAIStatus {
+		openaiStatusIdx = statusCount
+		statusCount++
+	}
+	if statusCount > 0 {
+		rep.ServiceStatuses = make([]ServiceStatus, statusCount)
 	}
 
 	var wg sync.WaitGroup
@@ -121,42 +154,44 @@ func CheckAvailability(ctx context.Context, client *http.Client, profile string)
 		}(i, t.name, t.url, t.isTrace)
 	}
 
-	if checkStatuses {
+	if checkClaudeStatus {
 		// Claude official status (via ip.net.coffee/claude/status.json)
 		wg.Add(1)
-		go func() {
+		go func(idx int) {
 			defer wg.Done()
 			var st netCoffeeStatusResp
 			if err := fetchJSON(ctx, client, netCoffeeBase+"/claude/status.json", &st); err != nil {
-				rep.ServiceStatuses[0] = ServiceStatus{Provider: "Claude", Error: err.Error()}
+				rep.ServiceStatuses[idx] = ServiceStatus{Provider: "Claude", Error: err.Error()}
 				return
 			}
 			ind := firstNonEmpty(st.OverallIndicator, "none")
-			rep.ServiceStatuses[0] = ServiceStatus{
+			rep.ServiceStatuses[idx] = ServiceStatus{
 				Provider:    "Claude",
 				Indicator:   ind,
 				Description: st.Overall,
 				Label:       statusIndicatorLabel(ind),
 			}
-		}()
+		}(claudeStatusIdx)
+	}
 
+	if checkOpenAIStatus {
 		// OpenAI / ChatGPT official status
 		wg.Add(1)
-		go func() {
+		go func(idx int) {
 			defer wg.Done()
 			var st statusPageV2Resp
 			if err := fetchJSON(ctx, client, "https://status.openai.com/api/v2/status.json", &st); err != nil {
-				rep.ServiceStatuses[1] = ServiceStatus{Provider: "OpenAI", Error: err.Error()}
+				rep.ServiceStatuses[idx] = ServiceStatus{Provider: "OpenAI", Error: err.Error()}
 				return
 			}
 			ind := firstNonEmpty(st.Status.Indicator, "none")
-			rep.ServiceStatuses[1] = ServiceStatus{
+			rep.ServiceStatuses[idx] = ServiceStatus{
 				Provider:    "OpenAI",
 				Indicator:   ind,
 				Description: st.Status.Description,
 				Label:       statusIndicatorLabel(ind),
 			}
-		}()
+		}(openaiStatusIdx)
 	}
 
 	wg.Wait()

@@ -72,6 +72,11 @@ func FetchClaudeIP(ctx context.Context, client *http.Client) ExitIP {
 	return fetchTrace(ctx, client, "https://claude.ai/cdn-cgi/trace", "claude.ai")
 }
 
+// FetchOpenAIIP queries chatgpt.com/cdn-cgi/trace to discover the exact exit IP routed to OpenAI / Codex.
+func FetchOpenAIIP(ctx context.Context, client *http.Client) ExitIP {
+	return fetchTrace(ctx, client, "https://chatgpt.com/cdn-cgi/trace", "chatgpt.com")
+}
+
 // FetchCloudflareIP queries 1.1.1.1/cdn-cgi/trace for the Cloudflare exit IP.
 func FetchCloudflareIP(ctx context.Context, client *http.Client) ExitIP {
 	return fetchTrace(ctx, client, "https://1.1.1.1/cdn-cgi/trace", "1.1.1.1")

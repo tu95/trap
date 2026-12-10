@@ -18,7 +18,7 @@ import (
 	"github.com/tu95/trap/internal/render"
 )
 
-const version = "0.3.0"
+const version = "0.4.0"
 
 func main() {
 	// Subcommand: `trap history [clear]`
@@ -36,6 +36,7 @@ func main() {
 		noHistory  bool
 		noColor    bool
 		timeoutSec int
+		profile    string
 		showVer    bool
 		forceExec  bool
 		quietExec  bool
@@ -47,6 +48,7 @@ func main() {
 	)
 
 	flag.StringVar(&targetIP, "ip", "", "指定任意 IP 查询风险与纯净度（跳过出口探测与泄露检测）")
+	flag.StringVar(&profile, "profile", "", "指定检测场景: all / claude / gemini / agy / codex")
 	flag.StringVar(&proxyURL, "proxy", "", "指定代理地址，如 http://127.0.0.1:7890 或 socks5://127.0.0.1:7890")
 	flag.BoolVar(&direct, "direct", false, "忽略系统代理环境变量，强制直连")
 	flag.BoolVar(&maskIP, "mask", false, "脱敏隐藏 IP 后段（方便截图分享）")
@@ -59,27 +61,33 @@ func main() {
 	flag.BoolVar(&quietExec, "quiet", false, "启动命令时不打印 [trap] 提示信息")
 	flag.BoolVar(&autoYes, "y", false, "检测确认后自动启动，跳过交互询问")
 	flag.BoolVar(&autoYes, "yes", false, "同 -y，检测确认后自动启动")
-	flag.BoolVar(&checkFirst, "check", false, "启动命令前先运行检测、输出得分并询问是否启动（trap agy 默认开启）")
-	flag.BoolVar(&noCheck, "no-check", false, "跳过 trap agy 的启动前完整检测与确认，直接快速启动")
+	flag.BoolVar(&checkFirst, "check", false, "启动命令前先运行检测、输出得分并询问是否启动（gemini/agy/codex 默认开启）")
+	flag.BoolVar(&noCheck, "no-check", false, "跳过启动前完整检测与确认，直接快速探测并启动")
 	flag.StringVar(&overrideTZ, "tz", "", "启动命令时手动指定覆盖的时区，如 America/Los_Angeles")
 	flag.StringVar(&overrideLg, "lang", "", "启动命令时手动指定覆盖的语言，如 en_US.UTF-8")
 
 	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, `trap v%s — 本地 AI IP 纯净度检测 & 环境伪装启动器（0 上报，全本地运行）
+		fmt.Fprintf(os.Stderr, `trap v%s — 本地 AI IP 纯净度检测 & 环境伪装启动器（支持 Claude / Gemini / Antigravity / Codex，0 上报）
 
 用法:
   trap [选项]                    完整检测当前出口 IP、纯净度、AI 可用性、DNS/UDP 泄露与环境一致性
-  trap agy [参数...]             先检测 Gemini & Antigravity 可用性与 IP 得分，再询问是否启动 agy
-  trap [选项] <命令> [参数...]   自动匹配代理出口的时区/语言并启动目标命令（如 trap claude）
+  trap claude [参数...]          匹配出口时区/语言并启动 Claude Code（受限地区自动拦截）
+  trap gemini [参数...]          检测 Gemini 可用性与 IP 得分，确认后注入时区/语言启动 gemini
+  trap agy [参数...]             检测 Antigravity (反重力) 可用性与 IP 得分，确认后启动 agy
+  trap codex [参数...]           检测 OpenAI / Codex 可用性与 IP 得分，确认后启动 codex
+  trap [选项] <命令> [参数...]   自动匹配代理出口时区/语言并启动任意命令
   trap --ip <IP>                 查询指定 IP 的风险与纯净度评分
   trap history [clear]           查看或清除本地历史出口 IP 记录
 
 示例:
   trap                           完整环境与 IP 纯净度检测
-  trap agy                       检测 Gemini + Antigravity + 信任评分，确认后注入时区/语言启动 agy
-  trap -y agy                    检测完成后自动启动 agy（跳过交互确认）
-  trap claude --resume           自动注入出口时区/语言并启动 claude
-  trap --check claude            启动 claude 前同样先输出完整检测与得分并询问
+  trap claude --resume           快速匹配出口时区/语言并启动 claude
+  trap --check claude            启动 claude 前输出完整检测与得分并询问
+  trap gemini                    检测 Gemini + 信任评分，确认后启动 gemini
+  trap agy                       检测 Antigravity (反重力) + 信任评分，确认后启动 agy
+  trap codex                     检测 OpenAI / Codex + 信任评分，确认后启动 codex
+  trap -y codex                  检测完成后自动启动 codex（跳过交互确认）
+  trap --no-check agy            跳过完整报告，快速匹配出口环境直接启动 agy
 
 选项:
 `, version)
@@ -134,6 +142,7 @@ func main() {
 		ProxyURL: proxyURL,
 		Direct:   direct,
 		Timeout:  time.Duration(timeoutSec) * time.Second,
+		Profile:  normalizeProfile(profile),
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutSec+8)*time.Second)
@@ -184,14 +193,40 @@ type wrapConfig struct {
 	overrideLang string
 }
 
-func isAGYCommand(cmdName string) bool {
+func normalizeProfile(p string) string {
+	switch strings.ToLower(strings.TrimSpace(p)) {
+	case "claude", "anthropic":
+		return "claude"
+	case "gemini":
+		return "gemini"
+	case "agy", "antigravity":
+		return "agy"
+	case "codex", "openai", "chatgpt":
+		return "codex"
+	default:
+		return ""
+	}
+}
+
+func detectCommandProfile(cmdName string) (profile string, defaultCheck bool, spinMsg string) {
 	base := strings.ToLower(filepath.Base(cmdName))
-	return base == "agy" || base == "antigravity"
+	switch base {
+	case "agy", "antigravity":
+		return "agy", true, "正在检测 Antigravity (反重力) 可用性与出口纯净度..."
+	case "gemini", "gemini-cli":
+		return "gemini", true, "正在检测 Gemini 可用性与出口纯净度..."
+	case "codex", "codex-cli":
+		return "codex", true, "正在检测 OpenAI / Codex 可用性与出口纯净度..."
+	case "claude", "claude-code":
+		return "claude", false, "正在检测 Claude 可用性与出口纯净度..."
+	default:
+		return "", false, "正在检测出口 IP、纯净度与可用性..."
+	}
 }
 
 // runWrappedCommand launches a target command with proxy-matched TZ/LANG injected via syscall.Exec.
-// For `trap agy` (or when --check is passed), it runs a full pre-launch check, prints results + score,
-// and asks the user whether to proceed before launching.
+// For `trap agy` / `trap gemini` / `trap codex` (or when --check is passed), it runs a full pre-launch check,
+// prints results + score, and asks the user whether to proceed before launching.
 func runWrappedCommand(cmdArgs []string, cfg wrapConfig) {
 	cmdName := cmdArgs[0]
 	binPath, err := exec.LookPath(cmdName)
@@ -212,17 +247,15 @@ func runWrappedCommand(cmdArgs []string, cfg wrapConfig) {
 		cReset = "\033[0m"
 	}
 
-	isAGY := isAGYCommand(cmdName)
-	doCheckAndConfirm := (isAGY && !cfg.noCheck) || cfg.checkFirst
+	cmdProfile, defaultCheck, spinMsg := detectCommandProfile(cmdName)
+	doCheckAndConfirm := (defaultCheck && !cfg.noCheck) || cfg.checkFirst
 
 	var tz, locale, exitLabel string
 
 	if doCheckAndConfirm {
 		opts := cfg.checkOpts
-		spinMsg := "正在检测出口 IP、纯净度与可用性..."
-		if isAGY {
-			opts.Profile = "agy"
-			spinMsg = "正在检测 Gemini / Antigravity 可用性与出口纯净度..."
+		if cmdProfile != "" {
+			opts.Profile = cmdProfile
 		}
 
 		ctx, cancel := context.WithTimeout(context.Background(), opts.Timeout+8*time.Second)
@@ -243,6 +276,11 @@ func runWrappedCommand(cmdArgs []string, cfg wrapConfig) {
 			cc = rep.Risk.CountryCode
 			repTZ = rep.Risk.Timezone
 			city = rep.Risk.City
+		}
+		if exitIP == "" && rep.OpenAIExit != nil {
+			exitIP = rep.OpenAIExit.IP
+			cc = firstNonEmpty(cc, rep.OpenAIExit.CountryCode)
+			city = firstNonEmpty(city, rep.OpenAIExit.City)
 		}
 		if exitIP == "" && rep.CFExit != nil {
 			exitIP = rep.CFExit.IP
@@ -313,19 +351,19 @@ func runWrappedCommand(cmdArgs []string, cfg wrapConfig) {
 			}
 		}
 	} else {
-		// Fast wrapper path (e.g. `trap claude`)
+		// Fast wrapper path (e.g. `trap claude`, or `trap --no-check <cmd>`)
 		if cfg.overrideTZ != "" && cfg.overrideLang != "" && cfg.force {
 			tz = cfg.overrideTZ
 			locale = cfg.overrideLang
 			exitLabel = "手动指定"
 		} else {
 			ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
-			info, _ := checker.FastProbeClaudeExit(ctx, cfg.checkOpts)
+			info, _ := checker.FastProbeExit(ctx, cfg.checkOpts, cmdProfile)
 			cancel()
 
 			if info == nil || info.IP == "" {
 				if !cfg.force {
-					fmt.Fprintf(os.Stderr, "%s[trap] ✗ 无法获取 Claude 出口 IP，为避免环境泄露已取消启动 %s（如需强制启动请加 --force）%s\n", cRed, cmdName, cReset)
+					fmt.Fprintf(os.Stderr, "%s[trap] ✗ 无法获取代理出口 IP，为避免环境泄露已取消启动 %s（如需强制启动请加 --force）%s\n", cRed, cmdName, cReset)
 					os.Exit(2)
 				}
 				tz = firstNonEmpty(cfg.overrideTZ, "America/Los_Angeles")
@@ -333,7 +371,7 @@ func runWrappedCommand(cmdArgs []string, cfg wrapConfig) {
 				exitLabel = "出口未知 (--force)"
 			} else {
 				if info.Restricted && !cfg.force {
-					fmt.Fprintf(os.Stderr, "%s[trap] ✗ 拦截启动：当前 Claude 出口 IP %s 位于受限地区 (%s)，极易触发封号！%s\n", cRed, info.IP, info.RestrictedName, cReset)
+					fmt.Fprintf(os.Stderr, "%s[trap] ✗ 拦截启动：当前出口 IP %s 位于受限地区 (%s)，极易触发风控或封号！%s\n", cRed, info.IP, info.RestrictedName, cReset)
 					fmt.Fprintf(os.Stderr, "%s       请切换代理节点后重试，或使用 `trap --force %s` 强制启动。%s\n", cDim, strings.Join(cmdArgs, " "), cReset)
 					os.Exit(2)
 				}

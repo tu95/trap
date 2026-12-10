@@ -5,90 +5,125 @@
 <h1 align="center">trap</h1>
 
 <p align="center">
-  <b>Local AI Exit IP Purity Checker & Locale/Timezone-Matched Launcher</b><br/>
+  <b>Local AI Exit IP Purity Checker & Timezone/Locale-Matched Launcher</b><br/>
+  Supports Claude · Gemini · Antigravity (agy) · Codex<br/>
   Pure Go stdlib · Zero third-party dependencies · Zero telemetry
 </p>
 
 <p align="center">
-  <a href="README.md">简体中文</a> · <b>English</b>
+  <a href="README.md">简体中文</a> · <b>English</b> · <a href="https://github.com/tu95/trap/releases">Releases</a>
 </p>
 
 ---
 
-## Features
+## One-Line Install / Uninstall (macOS Apple Silicon & Intel)
 
-Runs completely locally in your terminal with zero session reporting:
-
-- **Split-Route Exit IP Probing**: Concurrently probes China IPv4 exit (`2026.ip138.com` / `my.ip.cn`), Cloudflare exit (`1.1.1.1/cdn-cgi/trace`), and Claude AI exit (`claude.ai/cdn-cgi/trace`), plus warns when IPv6 egress is detected.
-- **Trust Score & Purity Analysis**: Queries `ip.net.coffee/api/iprisk/{ip}` and `/api/geoip/{ip}` for Trust Score, residential vs. datacenter, native vs. broadcast, ASN/ISP, and VPN / Proxy / Tor / Crawler / Abuser flags. Restricted regions (CN/HK/MO/RU, etc.) trigger a hard 0-score warning.
-- **AI Endpoint Reachability & Official Status**: Live latency and block checks for `claude.ai`, `anthropic.com`, `chatgpt.com`, `gemini.google.com`, and `antigravity.google`, plus live Claude and OpenAI official service statuses.
-- **DNS & UDP STUN Leak Detection**:
-  - **DNS Leak**: Triggers `*.d.ip.net.coffee` resolution and inspects `/api/dns/result/{token}`.
-  - **UDP STUN Leak**: Pure-Go RFC 5389 STUN probes against `stun.l.google.com:19302` and `stun.cloudflare.com:3478` to expose real public UDP egress.
-- **Local Environment Consistency**: Compares local OS timezone and locale against the exit IP region and summarizes active proxy environment variables.
-- **Guardrail Launcher (`trap claude` / `trap agy`)**:
-  - Automatically injects exit-matched `TZ`, `LANG`, `LC_ALL`, `LC_MESSAGES`, and `LANGUAGE` via `syscall.Exec`.
-  - Automatically blocks launches if the exit IP is in a restricted region (override with `--force`).
-  - `trap agy` runs a focused Gemini & Antigravity pre-flight check and asks for confirmation before launching.
-- **Local-Only History**: Keeps up to 10 deduplicated (24h window) exit IP entries locally on disk.
-
-## Installation
-
-Requires Go 1.24+ (zero external dependencies):
+### Install (Prebuilt binary + Enter confirmation for shell PATH/alias)
 
 ```bash
-# Option 1: go install
+curl -fsSL https://raw.githubusercontent.com/tu95/trap/main/install.sh | bash
+```
+
+Downloads the prebuilt macOS binary (`arm64` / `amd64`) to `~/.local/bin/trap`, verifies SHA256, and prompts you to press **Enter** to add the environment configuration to your shell RC file (e.g. `~/.zshrc`). Whether you confirm or skip, the script always prints the exact shell commands:
+
+```bash
+export PATH="$HOME/.local/bin:$PATH"
+alias trap="$HOME/.local/bin/trap"
+```
+
+> Run `source ~/.zshrc` (or reopen your terminal) to activate immediately. The interactive `alias` only affects interactive shells and does not interfere with the `trap` builtin inside shell scripts.
+
+### Uninstall (Same `curl` script removes binary & cleans shell config)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/tu95/trap/main/install.sh | bash -s -- --uninstall
+```
+
+Pass `--purge` to also remove the local history directory:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/tu95/trap/main/install.sh | bash -s -- --uninstall --purge
+```
+
+### Build from Source (Go 1.24+)
+
+```bash
+# go install
 go install github.com/tu95/trap@latest
 
-# Option 2: Build from source
+# Build locally
 git clone https://github.com/tu95/trap.git
 cd trap
 go build -o trap .
 ```
 
-> **Note**: `trap` is a shell builtin in `zsh` / `bash`. After placing the binary in your `PATH`, invoke it via `command trap` or add an interactive alias in `~/.zshrc`:
-> ```bash
-> alias trap="$HOME/.local/bin/trap"
-> ```
-> Interactive aliases do not interfere with `trap` inside non-interactive shell scripts.
+---
+
+## Features
+
+Runs completely locally in your terminal with zero telemetry:
+
+- **Split-Route Exit IP Probing**: Concurrently probes China IPv4 exit (`2026.ip138.com` / `my.ip.cn`), Cloudflare exit (`1.1.1.1/cdn-cgi/trace`), Claude exit (`claude.ai/cdn-cgi/trace`), and OpenAI / Codex exit (`chatgpt.com/cdn-cgi/trace`), with IPv6 egress warnings.
+- **Trust Score & Purity Analysis**: Queries `ip.net.coffee/api/iprisk/{ip}` and `/api/geoip/{ip}` for Trust Score, residential vs. datacenter, native vs. broadcast, ASN/ISP, and VPN / Proxy / Tor / Crawler / Abuser flags. Restricted regions trigger a hard 0-score alert.
+- **AI Endpoint Reachability & Official Status**: Live checks for `claude.ai`, `anthropic.com`, `chatgpt.com`, `api.openai.com`, `gemini.google.com`, `generativelanguage.googleapis.com`, and `antigravity.google`, plus live Claude and OpenAI official service statuses.
+- **DNS & UDP STUN Leak Detection**: DNS leak probe via `*.d.ip.net.coffee` and pure-Go RFC 5389 STUN UDP leak probe against `stun.l.google.com:19302` and `stun.cloudflare.com:3478`.
+- **Local Environment Consistency**: Compares OS timezone and locale against the exit IP region and summarizes active proxy settings.
+- **Guardrail Launcher for All 4 AI CLIs** (injects exit-matched `TZ` / `LANG` / `LC_ALL` via `syscall.Exec` & blocks restricted regions):
+  - `trap claude`: Fast exit probe & geo-block guard for Claude Code (`--check` for full report & prompt)
+  - `trap gemini`: Pre-flight Gemini availability + Trust Score + confirmation prompt
+  - `trap agy` / `trap antigravity`: Pre-flight Antigravity availability + Trust Score + confirmation prompt
+  - `trap codex`: Pre-flight OpenAI/Codex exit IP + `chatgpt.com` & `api.openai.com` availability + OpenAI status + Trust Score + confirmation prompt
+- **Local-Only History**: Stores up to 10 deduplicated (24h window) exit IP entries locally on disk.
 
 ## Usage
 
 ```bash
 # Full diagnostic report
-./trap
+trap
 
-# AGY mode: check Gemini & Antigravity availability + IP trust score, then confirm & launch agy
-./trap agy
-./trap -y agy                        # Auto-confirm launch after check
-./trap --no-check agy                # Skip full pre-launch check
+# Claude Code
+trap claude
+trap claude --resume
+trap --check claude                  # Full pre-launch report & confirmation prompt
 
-# Launch claude with exit-matched TZ / LANG / LC_ALL (blocks restricted regions)
-./trap claude
-./trap claude --resume
-./trap --check claude                # Show full report & prompt before launching claude
+# Gemini CLI
+trap gemini
+trap -y gemini                       # Auto-confirm launch after check
+
+# Antigravity (agy)
+trap agy
+trap -y agy
+trap --no-check agy                  # Fast launch without full report
+
+# OpenAI Codex CLI
+trap codex
+trap -y codex
+trap --no-check codex
+
+# Run a single-profile diagnostic without launching
+trap --profile codex                 # all / claude / gemini / agy / codex
 
 # Override locale or timezone manually
-./trap --lang en_US.UTF-8 claude
-./trap --tz America/Los_Angeles claude
+trap --lang en_US.UTF-8 claude
+trap --tz America/Los_Angeles codex
 
 # Mask IP octets for screenshots
-./trap --mask
+trap --mask
 
 # Inspect any specific IP address
-./trap --ip 1.1.1.1
-./trap 1.1.1.1
+trap --ip 1.1.1.1
+trap 1.1.1.1
 
 # Custom proxy or force direct connection
-./trap --proxy http://127.0.0.1:7890
-./trap --direct
+trap --proxy http://127.0.0.1:7890
+trap --direct
 
 # JSON output
-./trap --json
+trap --json
 
 # View or clear local history
-./trap history
-./trap history clear
+trap history
+trap history clear
 ```
 
 ## License

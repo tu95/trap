@@ -80,9 +80,16 @@ func RenderReport(w io.Writer, rep *checker.Report, hist []history.Entry, opts O
 	}
 
 	// Header
-	headerTitle := "trap · Claude AI IP 纯净度与风险检测"
-	if rep.Profile == "agy" {
-		headerTitle = "trap · AGY (Gemini & Antigravity) IP 纯净度与可用性检测"
+	headerTitle := "trap · AI 出口 IP 纯净度与风险检测"
+	switch rep.Profile {
+	case "agy":
+		headerTitle = "trap · AGY (反重力 / Antigravity) IP 纯净度与可用性检测"
+	case "gemini":
+		headerTitle = "trap · Gemini IP 纯净度与可用性检测"
+	case "codex":
+		headerTitle = "trap · Codex (OpenAI) IP 纯净度与可用性检测"
+	case "claude":
+		headerTitle = "trap · Claude AI IP 纯净度与风险检测"
 	}
 	fmt.Fprintf(w, "\n%s%s╭─ %s%s\n", c.bold, c.orange, headerTitle, c.reset)
 	fmt.Fprintf(w, "%s╰─ 本地直跑 · 0 上报 · 耗时 %.2fs%s\n", c.gray, float64(rep.DurationMs)/1000.0, c.reset)
@@ -95,11 +102,21 @@ func RenderReport(w io.Writer, rep *checker.Report, hist []history.Entry, opts O
 	if !rep.TargetMode {
 		section(w, c, "出口 IP 分流探测")
 		renderExitLine(w, c, "中国出口 IPv4", rep.CNExit, ipStr)
-		if rep.Profile == "agy" {
+		switch rep.Profile {
+		case "agy", "gemini":
 			renderExitLine(w, c, "代理出口 IP", rep.CFExit, ipStr)
-		} else {
+		case "codex":
+			renderExitLine(w, c, "Cloudflare 出口", rep.CFExit, ipStr)
+			renderExitLine(w, c, "OpenAI/Codex 出口", rep.OpenAIExit, ipStr)
+		case "claude":
 			renderExitLine(w, c, "Cloudflare 出口", rep.CFExit, ipStr)
 			renderExitLine(w, c, "Claude AI 出口", rep.ClaudeExit, ipStr)
+		default:
+			renderExitLine(w, c, "Cloudflare 出口", rep.CFExit, ipStr)
+			renderExitLine(w, c, "Claude AI 出口", rep.ClaudeExit, ipStr)
+			if rep.OpenAIExit != nil {
+				renderExitLine(w, c, "OpenAI/Codex 出口", rep.OpenAIExit, ipStr)
+			}
 		}
 	} else if rep.ClaudeExit != nil {
 		section(w, c, "目标 IP")
@@ -137,16 +154,25 @@ func RenderReport(w io.Writer, rep *checker.Report, hist []history.Entry, opts O
 		kv(w, c, "安全标签", secLine)
 	}
 
-	// 3. AI Availability & Official Status (Claude, ChatGPT, Google Gemini & Antigravity)
+	// 3. AI Availability & Official Status (Claude, ChatGPT/Codex, Google Gemini & Antigravity)
 	if rep.Availability != nil {
 		section(w, c, "AI 可用性与服务状态")
-		claudeRestricted := rep.Risk != nil && rep.Risk.Restricted
+		primaryRestricted := rep.Risk != nil && rep.Risk.Restricted
 		for _, ep := range rep.Availability.Endpoints {
 			epRestricted := false
-			if ep.Name == "claude.ai" || ep.Name == "anthropic.com" {
-				epRestricted = claudeRestricted
-			} else if ep.CountryCode != "" && checker.RestrictedName(ep.CountryCode) != "" {
-				epRestricted = true
+			if ep.CountryCode != "" {
+				epRestricted = checker.RestrictedName(ep.CountryCode) != ""
+			} else if primaryRestricted {
+				switch rep.Profile {
+				case "codex":
+					epRestricted = ep.Name == "chatgpt.com" || ep.Name == "api.openai.com"
+				case "gemini":
+					epRestricted = ep.Name == "gemini.google.com" || ep.Name == "generativelanguage.googleapis.com"
+				case "agy":
+					epRestricted = ep.Name == "gemini.google.com" || ep.Name == "antigravity.google"
+				default:
+					epRestricted = ep.Name == "claude.ai" || ep.Name == "anthropic.com"
+				}
 			}
 
 			var val string
@@ -290,10 +316,20 @@ func RenderReport(w io.Writer, rep *checker.Report, hist []history.Entry, opts O
 
 	// Bottom section: Trust Score (with score gauge on the very last line, color-coded by score)
 	if r := rep.Risk; r != nil {
-		scoreTitle := "Claude 信任评分 (Trust Score)"
-		restrictedWarn := "切勿登录 Claude，极易封号！"
-		if rep.Profile == "agy" {
-			scoreTitle = "代理出口信任评分 (Trust Score)"
+		scoreTitle := "出口信任评分 (Trust Score)"
+		restrictedWarn := "切勿登录受限 AI 服务，极易触发风控或封号！"
+		switch rep.Profile {
+		case "claude":
+			scoreTitle = "Claude 信任评分 (Trust Score)"
+			restrictedWarn = "切勿登录 Claude，极易封号！"
+		case "codex":
+			scoreTitle = "Codex / OpenAI 信任评分 (Trust Score)"
+			restrictedWarn = "切勿登录 OpenAI / Codex，极易触发风控或封号！"
+		case "gemini":
+			scoreTitle = "Gemini 信任评分 (Trust Score)"
+			restrictedWarn = "不建议访问 Gemini，容易触发地区限制或风控！"
+		case "agy":
+			scoreTitle = "AGY (反重力) 信任评分 (Trust Score)"
 			restrictedWarn = "不建议访问 Gemini / Antigravity，容易触发风控！"
 		}
 		section(w, c, scoreTitle)

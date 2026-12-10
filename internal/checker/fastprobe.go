@@ -19,9 +19,14 @@ type QuickExitInfo struct {
 	DurationMs     int64
 }
 
-// FastProbeClaudeExit quickly probes the current Claude exit IP, timezone, and country code
-// using the same endpoints as ip.net.coffee/claude/ (claude.ai/cdn-cgi/trace + ip.net.coffee/api/iprisk/{ip}).
+// FastProbeClaudeExit quickly probes the current Claude exit IP, timezone, and country code.
 func FastProbeClaudeExit(ctx context.Context, opts Options) (*QuickExitInfo, error) {
+	return FastProbeExit(ctx, opts, "claude")
+}
+
+// FastProbeExit quickly probes the exit IP, timezone, and country code for a target AI profile
+// ("claude", "codex", "gemini", "agy", or generic), falling back to Cloudflare trace if needed.
+func FastProbeExit(ctx context.Context, opts Options, profile string) (*QuickExitInfo, error) {
 	start := time.Now()
 	timeout := opts.Timeout
 	if timeout <= 0 || timeout > 6*time.Second {
@@ -29,10 +34,28 @@ func FastProbeClaudeExit(ctx context.Context, opts Options) (*QuickExitInfo, err
 	}
 	client := NewHTTPClient(opts, timeout)
 
-	claude := FetchClaudeIP(ctx, client)
+	var exit ExitIP
+	switch strings.ToLower(strings.TrimSpace(profile)) {
+	case "codex":
+		exit = FetchOpenAIIP(ctx, client)
+		if exit.IP == "" {
+			exit = FetchCloudflareIP(ctx, client)
+		}
+	case "gemini", "agy":
+		exit = FetchCloudflareIP(ctx, client)
+		if exit.IP == "" {
+			exit = FetchClaudeIP(ctx, client)
+		}
+	default:
+		exit = FetchClaudeIP(ctx, client)
+		if exit.IP == "" {
+			exit = FetchCloudflareIP(ctx, client)
+		}
+	}
+
 	info := &QuickExitInfo{
-		IP:          claude.IP,
-		CountryCode: strings.ToUpper(strings.TrimSpace(claude.CountryCode)),
+		IP:          exit.IP,
+		CountryCode: strings.ToUpper(strings.TrimSpace(exit.CountryCode)),
 	}
 
 	if info.IP != "" {
