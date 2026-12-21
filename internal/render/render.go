@@ -346,13 +346,39 @@ func RenderReport(w io.Writer, rep *checker.Report, hist []history.Entry, opts O
 			kv(w, c, "情报数据源", c.dim+strings.Join(r.Sources, " + ")+c.reset)
 		}
 
-		if r.TrustScore == nil {
-			kv(w, c, "信任评分", c.gray+"— 无数据"+c.reset)
+		if rep.Safety != nil && rep.Environment != nil {
+			if r.TrustScore == nil {
+				kv(w, c, "IP 信任评分", c.gray+"— 无数据"+c.reset)
+			} else {
+				score := *r.TrustScore
+				scoreColor := scoreColorFor(c, score, r.Restricted)
+				bar := gaugeBar(score, 28, scoreColor, c.gray, c.reset)
+				kv(w, c, "IP 信任评分", fmt.Sprintf("%s %s%s%d/100 [%s]%s", bar, c.bold, scoreColor, score, r.Grade, c.reset))
+			}
+
+			s := rep.Safety
+			if s.CompositeScore != nil {
+				comp := *s.CompositeScore
+				compColor := scoreColorFor(c, comp, r.Restricted)
+				bar := gaugeBar(comp, 28, compColor, c.gray, c.reset)
+				note := formatSafetyNote(c, s, r.Restricted)
+				kv(w, c, "综合安全评分", fmt.Sprintf("%s %s%s%d/100 [%s]%s%s", bar, c.bold, compColor, comp, s.CompositeGrade, c.reset, note))
+			} else if s.TotalChecks > 0 {
+				if s.AllGreen {
+					kv(w, c, "环境检测汇总", fmt.Sprintf("%s✓ %d/%d 项全部通过%s", c.brightGreen, s.PassedChecks, s.TotalChecks, c.reset))
+				} else {
+					kv(w, c, "环境检测汇总", fmt.Sprintf("%s⚠ %d/%d 项通过%s", c.yellow, s.PassedChecks, s.TotalChecks, c.reset))
+				}
+			}
 		} else {
-			score := *r.TrustScore
-			scoreColor := scoreColorFor(c, score, r.Restricted)
-			bar := gaugeBar(score, 28, scoreColor, c.gray, c.reset)
-			kv(w, c, "信任评分", fmt.Sprintf("%s %s%s%d/100 [%s]%s", bar, c.bold, scoreColor, score, r.Grade, c.reset))
+			if r.TrustScore == nil {
+				kv(w, c, "信任评分", c.gray+"— 无数据"+c.reset)
+			} else {
+				score := *r.TrustScore
+				scoreColor := scoreColorFor(c, score, r.Restricted)
+				bar := gaugeBar(score, 28, scoreColor, c.gray, c.reset)
+				kv(w, c, "信任评分", fmt.Sprintf("%s %s%s%d/100 [%s]%s", bar, c.bold, scoreColor, score, r.Grade, c.reset))
+			}
 		}
 	}
 
@@ -430,6 +456,218 @@ func RenderLaunchPlan(w io.Writer, plan LaunchPlan, opts Options) {
 	row("启动目标命令", fmt.Sprintf("%s%s%s", c.bold, plan.FullCommand, c.reset))
 
 	fmt.Fprintf(w, "%s╰─ %s%s\n\n", borderCol, footerText, c.reset)
+}
+
+// RenderRecheckReport prints the Round 2 verification results collected inside the spoofed environment,
+// highlighting newly green checks and any composite score improvement compared to Round 1.
+func RenderRecheckReport(w io.Writer, before, after *checker.Report, opts Options) {
+	if opts.JSON || after == nil {
+		return
+	}
+	c := makePalette(opts.NoColor)
+
+	afterSafety := after.Safety
+	if afterSafety == nil {
+		afterSafety = checker.EvaluateSafety(after)
+	}
+	if afterSafety == nil {
+		return
+	}
+	var beforeSafety *checker.SafetySummary
+	if before != nil {
+		beforeSafety = before.Safety
+		if beforeSafety == nil {
+			beforeSafety = checker.EvaluateSafety(before)
+		}
+	}
+
+	afterRestricted := after.Risk != nil && after.Risk.Restricted
+	allGreen := afterSafety.AllGreen && !afterRestricted
+	sec := float64(after.DurationMs) / 1000.0
+
+	var delta int
+	hasDelta := beforeSafety != nil && beforeSafety.CompositeScore != nil && afterSafety.CompositeScore != nil
+	if hasDelta {
+		delta = *afterSafety.CompositeScore - *beforeSafety.CompositeScore
+	}
+
+	var warnLabels []string
+	for _, it := range afterSafety.Items {
+		if it.Status != "pass" {
+			warnLabels = append(warnLabels, it.Label)
+		}
+	}
+
+	var borderCol, titleIcon, titleText, footerText string
+	switch {
+	case afterRestricted:
+		borderCol = c.red
+		titleIcon = "✗"
+		titleText = fmt.Sprintf("伪装后第二轮复检 · 受限地区拦截 (%s · 耗时 %.2fs)", after.Risk.RestrictedName, sec)
+		footerText = "✗ 出口仍为受限地区，环境伪装无法绕过 IP 地区封控，请切换代理节点"
+	case allGreen:
+		borderCol = c.brightGreen
+		titleIcon = "✅"
+		titleText = fmt.Sprintf("伪装后第二轮复检 · 全绿通过 (%d/%d 项全部通过 · 耗时 %.2fs)",
+			afterSafety.PassedChecks, afterSafety.TotalChecks, sec)
+		if hasDelta && delta > 0 {
+			footerText = fmt.Sprintf("伪装环境实测生效：全部检测项已转绿，综合安全评分提升 +%d 分", delta)
+		} else {
+			footerText = "伪装环境实测生效：全部检测项均为绿色通过，可安全启动"
+		}
+	default:
+		borderCol = c.yellow
+		titleIcon = "⚠"
+		warnCount := afterSafety.TotalChecks - afterSafety.PassedChecks
+		titleText = fmt.Sprintf("伪装后第二轮复检 · %d/%d 项通过（仍有 %d 项需关注 · 耗时 %.2fs）",
+			afterSafety.PassedChecks, afterSafety.TotalChecks, warnCount, sec)
+		if hasDelta && delta > 0 {
+			footerText = fmt.Sprintf("伪装已提升综合评分 +%d 分，但仍存在 %d 项提醒（%s）",
+				delta, warnCount, strings.Join(warnLabels, " / "))
+		} else {
+			footerText = fmt.Sprintf("复检完成，仍存在 %d 项提醒（%s）",
+				warnCount, strings.Join(warnLabels, " / "))
+		}
+	}
+
+	barLine := func() string { return borderCol + "│" + c.reset }
+	row := func(label, val string) {
+		fmt.Fprintf(w, "%s  %s%s%s  %s\n", barLine(), c.gray, padDisplayRight(label, 18), c.reset, val)
+	}
+
+	fmt.Fprintf(w, "%s%s╭─ %s %s%s\n", c.bold, borderCol, titleIcon, titleText, c.reset)
+
+	beforeItems := make(map[string]checker.CheckItem)
+	if beforeSafety != nil {
+		for _, it := range beforeSafety.Items {
+			beforeItems[it.Key] = it
+		}
+	}
+
+	for _, it := range afterSafety.Items {
+		var icon, col string
+		switch it.Status {
+		case "pass":
+			icon = "✓"
+			col = c.brightGreen
+		case "fail":
+			icon = "✗"
+			col = c.red
+		default:
+			icon = "⚠"
+			col = c.yellow
+		}
+
+		val := fmt.Sprintf("%s%s %s%s", col, icon, it.Detail, c.reset)
+		if prev, ok := beforeItems[it.Key]; ok && prev.Status != "pass" && it.Status == "pass" {
+			switch it.Key {
+			case "timezone":
+				if before != nil && before.Environment != nil && before.Environment.LocalTZ != "" {
+					val += fmt.Sprintf("  %s(原 %s ⚠ → ✓)%s", c.dim, before.Environment.LocalTZ, c.reset)
+				} else {
+					val += fmt.Sprintf("  %s(已修复 ⚠ → ✓)%s", c.dim, c.reset)
+				}
+			case "language":
+				if before != nil && before.Environment != nil && before.Environment.LocalLang != "" {
+					val += fmt.Sprintf("  %s(原 %s ⚠ → ✓)%s", c.dim, before.Environment.LocalLang, c.reset)
+				} else {
+					val += fmt.Sprintf("  %s(已修复 ⚠ → ✓)%s", c.dim, c.reset)
+				}
+			default:
+				val += fmt.Sprintf("  %s(已转绿 ⚠ → ✓)%s", c.dim, c.reset)
+			}
+		}
+		row(it.Label, val)
+	}
+
+	if after.Environment != nil && after.Environment.ProxySummary != "" {
+		row("当前代理", c.dim+after.Environment.ProxySummary+c.reset)
+	}
+
+	// Pass-rate summary line
+	if afterSafety.TotalChecks > 0 {
+		passCol := c.yellow
+		passIcon := "⚠"
+		passSuffix := "通过"
+		if allGreen {
+			passCol = c.brightGreen
+			passIcon = "✓"
+			passSuffix = "全绿通过"
+		} else if afterRestricted {
+			passCol = c.red
+			passIcon = "✗"
+		}
+		if beforeSafety != nil && beforeSafety.TotalChecks > 0 && afterSafety.PassedChecks != beforeSafety.PassedChecks {
+			row("检测通过项", fmt.Sprintf("%s%s%s %d/%d → %d/%d %s%s",
+				c.bold, passCol, passIcon,
+				beforeSafety.PassedChecks, beforeSafety.TotalChecks,
+				afterSafety.PassedChecks, afterSafety.TotalChecks,
+				passSuffix, c.reset))
+		} else {
+			row("检测通过项", fmt.Sprintf("%s%s%s %d/%d %s%s",
+				c.bold, passCol, passIcon,
+				afterSafety.PassedChecks, afterSafety.TotalChecks,
+				passSuffix, c.reset))
+		}
+	}
+
+	// Raw IP trust score line (honest, unaltered from ip.net.coffee)
+	if after.Risk != nil && after.Risk.TrustScore != nil {
+		ipScore := *after.Risk.TrustScore
+		ipCol := scoreColorFor(c, ipScore, afterRestricted)
+		row("IP 信任评分", fmt.Sprintf("%s%s%d/100 [%s]%s", c.bold, ipCol, ipScore, after.Risk.Grade, c.reset))
+	}
+
+	// Composite safety score gauge + before→after delta
+	if afterSafety.CompositeScore != nil {
+		afterScore := *afterSafety.CompositeScore
+		scoreCol := scoreColorFor(c, afterScore, afterRestricted)
+		bar := gaugeBar(afterScore, 24, scoreCol, c.gray, c.reset)
+		switch {
+		case hasDelta && delta > 0:
+			row("综合安全评分", fmt.Sprintf("%s %s%d%s → %s%s%d/100%s %s%s(+%d ↑)%s %s[%s]%s",
+				bar,
+				c.dim, *beforeSafety.CompositeScore, c.reset,
+				c.bold, scoreCol, afterScore, c.reset,
+				c.bold, c.brightGreen, delta, c.reset,
+				scoreCol, afterSafety.CompositeGrade, c.reset))
+		case hasDelta && delta < 0:
+			row("综合安全评分", fmt.Sprintf("%s %s%d%s → %s%s%d/100%s %s(%d ↓)%s %s[%s]%s",
+				bar,
+				c.dim, *beforeSafety.CompositeScore, c.reset,
+				c.bold, scoreCol, afterScore, c.reset,
+				c.yellow, delta, c.reset,
+				scoreCol, afterSafety.CompositeGrade, c.reset))
+		default:
+			row("综合安全评分", fmt.Sprintf("%s %s%s%d/100 [%s]%s",
+				bar, c.bold, scoreCol, afterScore, afterSafety.CompositeGrade, c.reset))
+		}
+	}
+
+	fmt.Fprintf(w, "%s╰─ %s%s\n\n", borderCol, footerText, c.reset)
+}
+
+func formatSafetyNote(c palette, s *checker.SafetySummary, restricted bool) string {
+	if s == nil || s.TotalChecks == 0 {
+		return ""
+	}
+	if restricted {
+		return fmt.Sprintf("  %s(%d/%d 通过 · 受限地区)%s", c.dim, s.PassedChecks, s.TotalChecks, c.reset)
+	}
+	if s.AllGreen {
+		return fmt.Sprintf("  %s(%d/%d 全部通过 ✓)%s", c.brightGreen, s.PassedChecks, s.TotalChecks, c.reset)
+	}
+	var penalties []string
+	for _, it := range s.Items {
+		if it.Penalty > 0 {
+			penalties = append(penalties, fmt.Sprintf("%s -%d", it.Label, it.Penalty))
+		}
+	}
+	if len(penalties) > 0 {
+		return fmt.Sprintf("  %s(%d/%d 通过 · 扣分: %s)%s",
+			c.dim, s.PassedChecks, s.TotalChecks, strings.Join(penalties, ", "), c.reset)
+	}
+	return fmt.Sprintf("  %s(%d/%d 通过)%s", c.dim, s.PassedChecks, s.TotalChecks, c.reset)
 }
 
 // RenderHistory prints saved local history entries.

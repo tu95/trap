@@ -64,11 +64,11 @@ go build -o trap .
 Runs completely locally in your terminal with zero telemetry:
 
 - **Split-Route Exit IP Probing**: Concurrently probes China IPv4 exit (`2026.ip138.com` / `my.ip.cn`), Cloudflare exit (`1.1.1.1/cdn-cgi/trace`), Claude exit (`claude.ai/cdn-cgi/trace`), and OpenAI / Codex exit (`chatgpt.com/cdn-cgi/trace`), with IPv6 egress warnings.
-- **Trust Score & Purity Analysis**: Queries `ip.net.coffee/api/iprisk/{ip}` and `/api/geoip/{ip}` for Trust Score, residential vs. datacenter, native vs. broadcast, ASN/ISP, and VPN / Proxy / Tor / Crawler / Abuser flags. Restricted regions trigger a hard 0-score alert.
+- **Trust Score & Composite Safety Score**: Queries `ip.net.coffee/api/iprisk/{ip}` and `/api/geoip/{ip}` for IP Trust Score, residential vs. datacenter, native vs. broadcast, ASN/ISP, and VPN / Proxy / Tor / Crawler / Abuser flags, plus a transparent composite safety score factoring in timezone/locale alignment, DNS/UDP leaks, IPv6, and endpoint reachability. Restricted regions trigger a hard 0-score alert.
 - **AI Endpoint Reachability & Official Status**: Live checks for `claude.ai`, `anthropic.com`, `chatgpt.com`, `api.openai.com`, `gemini.google.com`, `generativelanguage.googleapis.com`, and `antigravity.google`, plus live Claude and OpenAI official service statuses.
 - **DNS & UDP STUN Leak Detection**: DNS leak probe via `*.d.ip.net.coffee` and pure-Go RFC 5389 STUN UDP leak probe against `stun.l.google.com:19302` and `stun.cloudflare.com:3478`.
 - **Local Environment Consistency**: Compares OS timezone and locale against the exit IP region and summarizes active proxy settings.
-- **Guardrail Launcher for All 4 AI CLIs** (injects exit-matched `TZ` / `LANG` / `LC_ALL` via `syscall.Exec` & blocks restricted regions):
+- **Guardrail Launcher + Interactive Launch/Recheck Menu for All 4 AI CLIs** (injects exit-matched `TZ` / `LANG` / `LC_ALL` via `syscall.Exec`, lets you press Enter to launch immediately or press `↓` + Enter to run a live Round 2 recheck inside the spoofed environment, & blocks restricted regions):
   - `trap claude`: Fast exit probe & geo-block guard for Claude Code (`--check` for full report & prompt)
   - `trap gemini`: Pre-flight Gemini availability + Trust Score + confirmation prompt
   - `trap agy` / `trap antigravity`: Pre-flight Antigravity availability + Trust Score + confirmation prompt
@@ -93,6 +93,7 @@ trap -y gemini                       # Auto-confirm launch after check
 # Antigravity (agy)
 trap agy
 trap -y agy
+trap --recheck agy                   # Automatically run Round 2 post-spoof recheck before launch
 trap --no-check agy                  # Fast launch without full report
 
 # OpenAI Codex CLI

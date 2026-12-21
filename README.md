@@ -64,18 +64,18 @@ go build -o trap .
 与 `ip.net.coffee/claude/` 检测能力 1:1 对齐，去除 `/api/session` 等远程上报逻辑，完全在本地终端直跑：
 
 - **出口 IP 分流探测**：并发探测中国出口 IPv4（`2026.ip138.com` / `my.ip.cn`）、Cloudflare 出口（`1.1.1.1/cdn-cgi/trace`）、Claude AI 出口（`claude.ai/cdn-cgi/trace`）、OpenAI / Codex 出口（`chatgpt.com/cdn-cgi/trace`），并对 IPv6 出口发出风险警告
-- **信任评分 (Trust Score)**：查询 `ip.net.coffee/api/iprisk/{ip}` 与 `/api/geoip/{ip}`，对受限地区（CN / HK / MO / RU 等）强制 0 分告警；评分置底并按分段彩色高亮（95+ 亮绿 / 80–94 青色 / 50–79 黄色 / 25–49 橙色 / 0–24 红色）
+- **信任评分 & 综合安全评分**：查询 `ip.net.coffee/api/iprisk/{ip}` 与 `/api/geoip/{ip}` 获取 IP 信任评分，并结合本地时区/语言一致性、DNS/UDP 泄露、IPv6 与 AI 可达性计算透明的综合安全评分；对受限地区（CN / HK / MO / RU 等）强制 0 分告警；评分置底并按分段彩色高亮（95+ 亮绿 / 80–94 青色 / 50–79 黄色 / 25–49 橙色 / 0–24 红色）
 - **IP 属性与安全标签**：住宅 / 机房、原生 / 广播、ASN 与运营商，以及 VPN / Proxy / Tor / 爬虫 / 滥用记录检测
 - **AI 可用性与官方状态**：实测 `claude.ai`、`anthropic.com`、`chatgpt.com`、`api.openai.com`、`gemini.google.com`、`generativelanguage.googleapis.com`、`antigravity.google` 连通性与延迟，并拉取 Claude 与 OpenAI 官方服务状态
 - **DNS & UDP 泄露检测**：
   - **DNS 泄露**：触发 `*.d.ip.net.coffee` 解析并查询 `/api/dns/result/{token}`
   - **UDP STUN 泄露**：纯 Go 实现 RFC 5389 STUN，直连 `stun.l.google.com:19302` 与 `stun.cloudflare.com:3478` 探测公网 UDP 出口 IP
 - **本地环境一致性校验**：自动对比系统时区 / 系统语言与出口地区，展示当前代理环境变量状态
-- **四大 AI 工具安全启动器（自动注入出口 `TZ` / `LANG` / `LC_ALL` + 受限地区防封拦截）**：
-  - **`trap claude`**：探测 Claude 出口 IP，拦截受限地区并自动注入匹配时区/语言启动 Claude Code（加 `--check` 可在启动前输出完整检测与得分）
-  - **`trap gemini`**：检测 Gemini（`gemini.google.com` & `generativelanguage.googleapis.com`）可用性与信任评分，确认后注入环境启动 Gemini CLI
-  - **`trap agy` / `trap antigravity`**：检测反重力（`gemini.google.com` & `antigravity.google`）可用性与信任评分，确认后注入环境启动 Antigravity
-  - **`trap codex`**：探测 OpenAI / Codex 专属出口（`chatgpt.com/cdn-cgi/trace`）与 `api.openai.com` 可用性 + OpenAI 官方状态 + 信任评分，确认后注入环境启动 Codex CLI
+- **四大 AI 工具安全启动器（自动注入出口 `TZ` / `LANG` / `LC_ALL` + 交互菜单一键启动 / 按需复检 + 受限地区防封拦截）**：
+  - **`trap claude`**：探测 Claude 出口 IP，拦截受限地区并自动注入匹配时区/语言启动 Claude Code（加 `--check` 可在启动前输出完整检测，并通过方向键菜单选择直接进入或套用伪装后复检一轮）
+  - **`trap gemini`**：检测 Gemini（`gemini.google.com` & `generativelanguage.googleapis.com`）可用性与评分，默认回车直接注入环境启动，按 `↓` + 回车可先在伪装环境中复检一轮再启动
+  - **`trap agy` / `trap antigravity`**：检测反重力（`gemini.google.com` & `antigravity.google`）可用性与评分，默认回车立即进入，按 `↓` + 回车可复检一轮确认全绿与提分后再启动
+  - **`trap codex`**：探测 OpenAI / Codex 专属出口（`chatgpt.com/cdn-cgi/trace`）与 `api.openai.com` 可用性 + OpenAI 官方状态 + 评分，支持回车直启或方向键切换复检一轮后启动
 - **纯本地历史记录**：仅保存在本机用户配置目录（macOS 为 `~/Library/Application Support/trap/history.json`，Linux 为 `~/.config/trap/history.json`），24 小时同 IP 去重，最多保留 10 条
 
 ## 用法
@@ -96,6 +96,7 @@ trap -y gemini                       # 检测完成后自动确认启动
 # Antigravity (反重力)：检测 Gemini & Antigravity 可用性与信任评分，确认后启动
 trap agy
 trap -y agy                          # 检测完成后自动确认启动
+trap --recheck agy                   # 启动确认前自动执行伪装后第二轮复检
 trap --no-check agy                  # 跳过启动前完整检测，直接快速启动
 
 # OpenAI Codex CLI：检测 OpenAI/Codex 出口、可用性、官方状态与信任评分，确认后启动

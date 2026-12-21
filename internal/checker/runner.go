@@ -22,6 +22,7 @@ type Report struct {
 	DNSLeak      *DNSLeakReport      `json:"dns_leak,omitempty"`
 	UDPLeak      *UDPLeakReport      `json:"udp_leak,omitempty"`
 	Environment  *EnvReport          `json:"environment,omitempty"`
+	Safety       *SafetySummary      `json:"safety,omitempty"`
 }
 
 // Run executes the full suite of checks concurrently and returns a Report.
@@ -259,6 +260,7 @@ func Run(ctx context.Context, opts Options) *Report {
 		rep.Environment = CheckEnvironment(claudeTZ, claudeCC, opts)
 	}
 
+	rep.Safety = EvaluateSafety(rep)
 	rep.DurationMs = time.Since(start).Milliseconds()
 	return rep
 }

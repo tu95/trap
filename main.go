@@ -3,12 +3,14 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -18,7 +20,10 @@ import (
 	"github.com/tu95/trap/internal/render"
 )
 
-const version = "0.0.1"
+const (
+	version            = "0.0.2"
+	internalRecheckEnv = "TRAP_INTERNAL_RECHECK"
+)
 
 func main() {
 	// Subcommand: `trap history [clear]`
@@ -28,23 +33,24 @@ func main() {
 	}
 
 	var (
-		targetIP   string
-		proxyURL   string
-		direct     bool
-		maskIP     bool
-		jsonOut    bool
-		noHistory  bool
-		noColor    bool
-		timeoutSec int
-		profile    string
-		showVer    bool
-		forceExec  bool
-		quietExec  bool
-		autoYes    bool
-		checkFirst bool
-		noCheck    bool
-		overrideTZ string
-		overrideLg string
+		targetIP    string
+		proxyURL    string
+		direct      bool
+		maskIP      bool
+		jsonOut     bool
+		noHistory   bool
+		noColor     bool
+		timeoutSec  int
+		profile     string
+		showVer     bool
+		forceExec   bool
+		quietExec   bool
+		autoYes     bool
+		checkFirst  bool
+		noCheck     bool
+		autoRecheck bool
+		overrideTZ  string
+		overrideLg  string
 	)
 
 	flag.StringVar(&targetIP, "ip", "", "指定任意 IP 查询风险与纯净度（跳过出口探测与泄露检测）")
@@ -63,6 +69,7 @@ func main() {
 	flag.BoolVar(&autoYes, "yes", false, "同 -y，检测确认后自动启动")
 	flag.BoolVar(&checkFirst, "check", false, "启动命令前先运行检测、输出得分并询问是否启动（gemini/agy/codex 默认开启）")
 	flag.BoolVar(&noCheck, "no-check", false, "跳过启动前完整检测与确认，直接快速探测并启动")
+	flag.BoolVar(&autoRecheck, "recheck", false, "启动确认前自动套用伪装环境执行第二轮复检")
 	flag.StringVar(&overrideTZ, "tz", "", "启动命令时手动指定覆盖的时区，如 America/Los_Angeles")
 	flag.StringVar(&overrideLg, "lang", "", "启动命令时手动指定覆盖的语言，如 en_US.UTF-8")
 
@@ -111,6 +118,7 @@ func main() {
 		} else {
 			runWrappedCommand(args, wrapConfig{
 				checkOpts: checker.Options{
+					Profile:  normalizeProfile(profile),
 					ProxyURL: proxyURL,
 					Direct:   direct,
 					Timeout:  time.Duration(timeoutSec) * time.Second,
@@ -125,6 +133,7 @@ func main() {
 				autoYes:      autoYes,
 				checkFirst:   checkFirst,
 				noCheck:      noCheck,
+				autoRecheck:  autoRecheck,
 				overrideTZ:   overrideTZ,
 				overrideLang: overrideLg,
 			})
@@ -153,21 +162,24 @@ func main() {
 	report := checker.Run(ctx, opts)
 	stopSpinner()
 
-	// Save & load local-only history
+	// Save & load local-only history (skip in internal recheck child mode)
 	var hist []history.Entry
-	if !report.TargetMode && !noHistory && report.ClaudeExit != nil && report.ClaudeExit.IP != "" {
-		entry := history.Entry{
-			IP:          report.ClaudeExit.IP,
-			CountryCode: report.ClaudeExit.CountryCode,
-			Location:    firstNonEmpty(report.ClaudeExit.City, report.ClaudeExit.Country),
-			Time:        report.Timestamp,
+	isInternalRecheck := os.Getenv(internalRecheckEnv) == "1"
+	if !isInternalRecheck {
+		if !report.TargetMode && !noHistory && report.ClaudeExit != nil && report.ClaudeExit.IP != "" {
+			entry := history.Entry{
+				IP:          report.ClaudeExit.IP,
+				CountryCode: report.ClaudeExit.CountryCode,
+				Location:    firstNonEmpty(report.ClaudeExit.City, report.ClaudeExit.Country),
+				Time:        report.Timestamp,
+			}
+			if report.Risk != nil {
+				entry.TrustScore = report.Risk.TrustScore
+			}
+			hist, _ = history.Record(entry)
+		} else if !report.TargetMode {
+			hist, _ = history.Load()
 		}
-		if report.Risk != nil {
-			entry.TrustScore = report.Risk.TrustScore
-		}
-		hist, _ = history.Record(entry)
-	} else if !report.TargetMode {
-		hist, _ = history.Load()
 	}
 
 	renderOpts := render.Options{
@@ -189,6 +201,7 @@ type wrapConfig struct {
 	autoYes      bool
 	checkFirst   bool
 	noCheck      bool
+	autoRecheck  bool
 	overrideTZ   string
 	overrideLang string
 }
@@ -254,6 +267,7 @@ func runWrappedCommand(cmdArgs []string, cfg wrapConfig) {
 	var localTZ, localLang string
 	var risky bool
 	var riskReasons []string
+	var env []string
 
 	if doCheckAndConfirm {
 		opts := cfg.checkOpts
@@ -320,28 +334,8 @@ func runWrappedCommand(cmdArgs []string, cfg wrapConfig) {
 			exitLabel = "出口未知"
 		}
 
-		// Assess whether to default confirmation to No (risky) or Yes (normal)
-		if rep.Risk != nil && rep.Risk.Restricted {
-			risky = true
-			riskReasons = append(riskReasons, "受限地区 "+rep.Risk.RestrictedName)
-		}
-		if rep.Risk != nil && rep.Risk.TrustScore != nil && *rep.Risk.TrustScore < 50 {
-			risky = true
-			riskReasons = append(riskReasons, fmt.Sprintf("信任评分较低 (%d)", *rep.Risk.TrustScore))
-		}
-		if rep.Availability != nil && len(rep.Availability.Endpoints) > 0 {
-			anyOK := false
-			for _, ep := range rep.Availability.Endpoints {
-				if ep.OK && !ep.Blocked {
-					anyOK = true
-					break
-				}
-			}
-			if !anyOK {
-				risky = true
-				riskReasons = append(riskReasons, "目标服务不可访问")
-			}
-		}
+		// Assess initial risk from Round 1 report
+		risky, riskReasons = assessReportRisk(rep)
 
 		proxyNote := ""
 		if cfg.checkOpts.Direct {
@@ -349,6 +343,9 @@ func runWrappedCommand(cmdArgs []string, cfg wrapConfig) {
 		} else if cfg.checkOpts.ProxyURL != "" {
 			proxyNote = "注入代理 " + cfg.checkOpts.ProxyURL
 		}
+
+		overrides, unsetKeys := buildSpoofOverrides(tz, locale, cfg.checkOpts)
+		env = buildEnv(os.Environ(), overrides, unsetKeys)
 
 		if !cfg.quiet {
 			render.RenderLaunchPlan(os.Stdout, render.LaunchPlan{
@@ -366,22 +363,81 @@ func runWrappedCommand(cmdArgs []string, cfg wrapConfig) {
 			}, cfg.renderOpts)
 		}
 
-		if !cfg.autoYes {
-			var prompt string
-			defaultYes := !risky
-			if risky {
-				prompt = fmt.Sprintf("%s%s⚠ 仍要以以上伪装环境强制启动 %s 吗？[y/N]: %s",
-					cBold, cYellow, cmdName, cReset)
-			} else {
-				prompt = fmt.Sprintf("%s%s▸ 按 Enter 回车确认，以以上伪装环境启动 %s [Y/n]: %s",
-					cBold, cGreen, cmdName, cReset)
+		runRecheckOnce := func() *checker.Report {
+			recheckCtx, recheckCancel := context.WithTimeout(context.Background(), opts.Timeout+8*time.Second)
+			stopRecheckSpinner := startSpinner(!cfg.quiet, "正在注入伪装环境并执行第二轮复检...")
+			r2 := runSpoofedRecheck(recheckCtx, opts.Profile, opts, env, rep, overrides, unsetKeys, repTZ, cc)
+			stopRecheckSpinner()
+			recheckCancel()
+			if r2 != nil {
+				risky, riskReasons = assessReportRisk(r2)
+				if !cfg.quiet {
+					render.RenderRecheckReport(os.Stdout, rep, r2, cfg.renderOpts)
+				}
 			}
-			ok := askConfirm(prompt, defaultYes)
-			if !ok {
-				fmt.Fprintf(os.Stderr, "%s[trap] 已取消启动 %s。%s\n", cDim, cmdName, cReset)
-				return
+			return r2
+		}
+
+		var rep2 *checker.Report
+		if cfg.autoRecheck && !cfg.renderOpts.JSON {
+			rep2 = runRecheckOnce()
+		}
+
+		if !cfg.autoYes {
+			stdinReader := bufio.NewReader(os.Stdin)
+			for {
+				var header string
+				var options []menuOption
+				defaultIdx := 0
+
+				recheckLabel := "套用伪装环境再复检一轮"
+				recheckHint := "验证是否真正覆盖并查看新得分"
+				if rep2 != nil {
+					recheckLabel = "再次复检一轮"
+					recheckHint = "重新在伪装环境中检测"
+				}
+
+				if risky {
+					header = fmt.Sprintf("⚠ 检测到风险 (%s)，请选择下一步操作", strings.Join(riskReasons, " / "))
+					options = []menuOption{
+						{Action: actionLaunch, Label: "强制以伪装环境启动 " + cmdName, Hint: "存在风控风险"},
+						{Action: actionRecheck, Label: recheckLabel, Hint: recheckHint},
+						{Action: actionCancel, Label: "取消启动", Hint: "默认 · 安全退出"},
+					}
+					defaultIdx = 2
+				} else {
+					if rep2 != nil && rep2.Safety != nil && rep2.Safety.AllGreen {
+						header = "▸ 伪装复检全绿通过！请选择下一步操作"
+						options = []menuOption{
+							{Action: actionLaunch, Label: "立即以伪装环境启动 " + cmdName, Hint: "默认 · 回车直接进入"},
+							{Action: actionRecheck, Label: recheckLabel, Hint: recheckHint},
+							{Action: actionCancel, Label: "取消启动"},
+						}
+					} else {
+						header = "▸ 请选择下一步操作"
+						options = []menuOption{
+							{Action: actionLaunch, Label: "直接以伪装环境启动 " + cmdName, Hint: "默认 · 回车直接进入"},
+							{Action: actionRecheck, Label: recheckLabel, Hint: recheckHint},
+							{Action: actionCancel, Label: "取消启动"},
+						}
+					}
+					defaultIdx = 0
+				}
+
+				choice := selectLaunchAction(stdinReader, header, options, defaultIdx, risky, useColor)
+				switch choice {
+				case actionLaunch:
+					goto launchNow
+				case actionRecheck:
+					fmt.Fprintln(os.Stderr)
+					rep2 = runRecheckOnce()
+				default:
+					fmt.Fprintf(os.Stderr, "%s[trap] 已取消启动 %s。%s\n", cDim, cmdName, cReset)
+					return
+				}
 			}
 		}
+	launchNow:
 	} else {
 		// Fast wrapper path (e.g. `trap claude`, or `trap --no-check <cmd>`)
 		if cfg.overrideTZ != "" && cfg.overrideLang != "" && cfg.force {
@@ -421,28 +477,9 @@ func runWrappedCommand(cmdArgs []string, cfg wrapConfig) {
 				}
 			}
 		}
-	}
 
-	langShort := localeToLanguage(locale)
-
-	overrides := map[string]string{
-		"TZ":          tz,
-		"LANG":        locale,
-		"LC_ALL":      locale,
-		"LC_MESSAGES": locale,
-		"LANGUAGE":    langShort,
-	}
-
-	var unsetKeys []string
-	if cfg.checkOpts.Direct {
-		unsetKeys = []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"}
-	} else if cfg.checkOpts.ProxyURL != "" {
-		overrides["HTTP_PROXY"] = cfg.checkOpts.ProxyURL
-		overrides["HTTPS_PROXY"] = cfg.checkOpts.ProxyURL
-		overrides["ALL_PROXY"] = cfg.checkOpts.ProxyURL
-		overrides["http_proxy"] = cfg.checkOpts.ProxyURL
-		overrides["https_proxy"] = cfg.checkOpts.ProxyURL
-		overrides["all_proxy"] = cfg.checkOpts.ProxyURL
+		overrides, unsetKeys := buildSpoofOverrides(tz, locale, cfg.checkOpts)
+		env = buildEnv(os.Environ(), overrides, unsetKeys)
 	}
 
 	if !cfg.quiet {
@@ -459,27 +496,149 @@ func runWrappedCommand(cmdArgs []string, cfg wrapConfig) {
 		}
 	}
 
-	env := buildEnv(os.Environ(), overrides, unsetKeys)
 	if err := syscall.Exec(binPath, cmdArgs, env); err != nil {
 		fmt.Fprintf(os.Stderr, "%s[trap] 启动 %s 失败: %v%s\n", cRed, cmdName, err, cReset)
 		os.Exit(1)
 	}
 }
 
-func askConfirm(prompt string, defaultYes bool) bool {
-	fmt.Fprint(os.Stderr, prompt)
-	reader := bufio.NewReader(os.Stdin)
-	line, err := reader.ReadString('\n')
-	if err != nil && len(line) == 0 {
-		// EOF (non-interactive stdin)
-		fmt.Fprintln(os.Stderr)
-		return false
+func buildSpoofOverrides(tz, locale string, opts checker.Options) (map[string]string, []string) {
+	langShort := localeToLanguage(locale)
+	overrides := map[string]string{
+		"TZ":          tz,
+		"LANG":        locale,
+		"LC_ALL":      locale,
+		"LC_MESSAGES": locale,
+		"LANGUAGE":    langShort,
 	}
-	ans := strings.ToLower(strings.TrimSpace(line))
-	if ans == "" {
-		return defaultYes
+
+	var unsetKeys []string
+	if opts.Direct {
+		unsetKeys = []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"}
+	} else if opts.ProxyURL != "" {
+		overrides["HTTP_PROXY"] = opts.ProxyURL
+		overrides["HTTPS_PROXY"] = opts.ProxyURL
+		overrides["ALL_PROXY"] = opts.ProxyURL
+		overrides["http_proxy"] = opts.ProxyURL
+		overrides["https_proxy"] = opts.ProxyURL
+		overrides["all_proxy"] = opts.ProxyURL
 	}
-	return ans == "y" || ans == "yes"
+	return overrides, unsetKeys
+}
+
+func assessReportRisk(rep *checker.Report) (bool, []string) {
+	if rep == nil {
+		return false, nil
+	}
+	var risky bool
+	var reasons []string
+	if rep.Risk != nil && rep.Risk.Restricted {
+		risky = true
+		reasons = append(reasons, "受限地区 "+rep.Risk.RestrictedName)
+	}
+	if rep.Risk != nil && rep.Risk.TrustScore != nil && *rep.Risk.TrustScore < 50 {
+		risky = true
+		reasons = append(reasons, fmt.Sprintf("信任评分较低 (%d)", *rep.Risk.TrustScore))
+	}
+	if rep.Availability != nil && len(rep.Availability.Endpoints) > 0 {
+		anyOK := false
+		for _, ep := range rep.Availability.Endpoints {
+			if ep.OK && !ep.Blocked {
+				anyOK = true
+				break
+			}
+		}
+		if !anyOK {
+			risky = true
+			reasons = append(reasons, "目标服务不可访问")
+		}
+	}
+	return risky, reasons
+}
+
+func primaryReportIP(rep *checker.Report) string {
+	if rep == nil {
+		return ""
+	}
+	if rep.Risk != nil && rep.Risk.IP != "" {
+		return rep.Risk.IP
+	}
+	if rep.OpenAIExit != nil && rep.OpenAIExit.IP != "" {
+		return rep.OpenAIExit.IP
+	}
+	if rep.ClaudeExit != nil && rep.ClaudeExit.IP != "" {
+		return rep.ClaudeExit.IP
+	}
+	if rep.CFExit != nil && rep.CFExit.IP != "" {
+		return rep.CFExit.IP
+	}
+	return ""
+}
+
+// runSpoofedRecheck executes a real Round 2 check inside a child process using the exact spoofed env
+// that will be passed to syscall.Exec. If child-process execution is unavailable, it falls back
+// gracefully to evaluating the overridden environment against Round 1's network findings.
+func runSpoofedRecheck(
+	ctx context.Context,
+	profile string,
+	opts checker.Options,
+	spoofedEnv []string,
+	before *checker.Report,
+	overrides map[string]string,
+	unsetKeys []string,
+	claudeTZ, claudeCC string,
+) *checker.Report {
+	start := time.Now()
+	if exe, err := os.Executable(); err == nil && exe != "" {
+		timeoutSec := int(opts.Timeout.Seconds())
+		if timeoutSec <= 0 {
+			timeoutSec = 12
+		}
+		args := []string{"--json", "--no-history", "--timeout", strconv.Itoa(timeoutSec)}
+		if profile != "" {
+			args = append(args, "--profile", profile)
+		}
+		cmd := exec.CommandContext(ctx, exe, args...)
+		childEnv := make([]string, 0, len(spoofedEnv)+1)
+		childEnv = append(childEnv, spoofedEnv...)
+		childEnv = append(childEnv, internalRecheckEnv+"=1")
+		cmd.Env = childEnv
+
+		if out, runErr := cmd.Output(); runErr == nil && len(out) > 0 {
+			var rep2 checker.Report
+			if jsonErr := json.Unmarshal(out, &rep2); jsonErr == nil && rep2.Environment != nil {
+				// Preserve IP risk data if ip.net.coffee had a transient lookup failure on the exact same IP
+				if (rep2.Risk == nil || rep2.Risk.TrustScore == nil) &&
+					before != nil && before.Risk != nil && before.Risk.TrustScore != nil &&
+					primaryReportIP(&rep2) != "" && primaryReportIP(&rep2) == primaryReportIP(before) {
+					riskCopy := *before.Risk
+					rep2.Risk = &riskCopy
+				}
+				rep2.Safety = checker.EvaluateSafety(&rep2)
+				return &rep2
+			}
+		}
+	}
+
+	// Fallback: clone Round 1 report and evaluate local environment with explicit overrides
+	if before == nil {
+		return nil
+	}
+	fallback := *before
+	envMap := make(map[string]string, len(overrides)+len(unsetKeys))
+	for _, k := range unsetKeys {
+		envMap[k] = ""
+	}
+	for k, v := range overrides {
+		envMap[k] = v
+	}
+	fallbackOpts := opts
+	fallbackOpts.Direct = false
+	fallbackOpts.ProxyURL = ""
+	fallback.Environment = checker.CheckEnvironmentWithEnv(claudeTZ, claudeCC, fallbackOpts, envMap)
+	fallback.Safety = checker.EvaluateSafety(&fallback)
+	fallback.DurationMs = time.Since(start).Milliseconds()
+	return &fallback
 }
 
 func buildEnv(base []string, overrides map[string]string, unset []string) []string {

@@ -93,17 +93,32 @@ func LocaleForCountry(cc string) string {
 
 // CheckEnvironment inspects local timezone, language, OS, and proxy settings vs Claude exit IP.
 func CheckEnvironment(claudeTZ, claudeCC string, opts Options) *EnvReport {
+	return checkEnvironment(claudeTZ, claudeCC, opts, nil)
+}
+
+// CheckEnvironmentWithEnv inspects environment consistency using an explicit env override map
+// (used as a fallback when child-process verification is unavailable and in unit tests).
+func CheckEnvironmentWithEnv(claudeTZ, claudeCC string, opts Options, envOverrides map[string]string) *EnvReport {
+	return checkEnvironment(claudeTZ, claudeCC, opts, envOverrides)
+}
+
+func checkEnvironment(claudeTZ, claudeCC string, opts Options, envOverrides map[string]string) *EnvReport {
 	now := time.Now()
+	localIANA := detectLocalIANAWithEnv(envOverrides)
 	_, localOffSec := now.Zone()
+	if envOverrides != nil {
+		if loc, err := time.LoadLocation(localIANA); err == nil {
+			_, localOffSec = now.In(loc).Zone()
+		}
+	}
 	localOffMin := localOffSec / 60
-	localIANA := detectLocalIANA()
 
 	rep := &EnvReport{
 		LocalTZ:      localIANA,
 		LocalUTC:     formatUTCOffset(localOffMin),
 		OS:           runtime.GOOS,
 		Arch:         runtime.GOARCH,
-		ProxySummary: detectProxySummary(opts),
+		ProxySummary: detectProxySummaryWithEnv(opts, envOverrides),
 	}
 
 	// Timezone comparison
@@ -161,7 +176,7 @@ func CheckEnvironment(claudeTZ, claudeCC string, opts Options) *EnvReport {
 	}
 
 	// Language comparison
-	localLang := detectLocalLang()
+	localLang := detectLocalLangWithEnv(envOverrides)
 	rep.LocalLang = localLang
 	primary := ""
 	if localLang != "" {
@@ -193,8 +208,21 @@ func CheckEnvironment(claudeTZ, claudeCC string, opts Options) *EnvReport {
 	return rep
 }
 
+func lookupEnv(key string, overrides map[string]string) string {
+	if overrides != nil {
+		if v, ok := overrides[key]; ok {
+			return v
+		}
+	}
+	return os.Getenv(key)
+}
+
 func detectLocalIANA() string {
-	if tz := strings.TrimSpace(os.Getenv("TZ")); tz != "" {
+	return detectLocalIANAWithEnv(nil)
+}
+
+func detectLocalIANAWithEnv(overrides map[string]string) string {
+	if tz := strings.TrimSpace(lookupEnv("TZ", overrides)); tz != "" {
 		return strings.TrimPrefix(tz, ":")
 	}
 	if target, err := os.Readlink("/etc/localtime"); err == nil {
@@ -207,8 +235,12 @@ func detectLocalIANA() string {
 }
 
 func detectLocalLang() string {
+	return detectLocalLangWithEnv(nil)
+}
+
+func detectLocalLangWithEnv(overrides map[string]string) string {
 	for _, key := range []string{"LC_ALL", "LC_MESSAGES", "LANG"} {
-		v := strings.TrimSpace(os.Getenv(key))
+		v := strings.TrimSpace(lookupEnv(key, overrides))
 		low := strings.ToLower(v)
 		if v != "" && low != "c" && low != "posix" && !strings.HasPrefix(low, "c.") && !strings.HasPrefix(low, "posix.") {
 			return v
@@ -227,6 +259,10 @@ func detectLocalLang() string {
 }
 
 func detectProxySummary(opts Options) string {
+	return detectProxySummaryWithEnv(opts, nil)
+}
+
+func detectProxySummaryWithEnv(opts Options, overrides map[string]string) string {
 	if opts.Direct {
 		return "直连 (--direct)"
 	}
@@ -234,7 +270,7 @@ func detectProxySummary(opts Options) string {
 		return opts.ProxyURL + " (--proxy)"
 	}
 	for _, k := range []string{"HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "HTTP_PROXY", "http_proxy"} {
-		if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+		if v := strings.TrimSpace(lookupEnv(k, overrides)); v != "" {
 			return fmt.Sprintf("%s (%s)", v, k)
 		}
 	}
